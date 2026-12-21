@@ -10,7 +10,9 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -24,6 +26,7 @@ import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -95,6 +98,8 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
     private LinearLayout mInlineConsoleDrawer;
     private TextView mInlineConsoleText;
     private boolean mInlineConsoleVisible = false;
+    private InlineInspectorOverlayView mInlineInspectorOverlay;
+    private boolean mInlineInspectorEnabled = false;
     private boolean mInlineFullscreen = false;
     private boolean mInlineVisible = false;
     private String mInlineProjectId = "";
@@ -213,9 +218,13 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
         // Start local HTTP server & sync cache metadata off the UI thread so self-preview stays instant
         mInlineMountExecutor.execute(() -> {
             try {
-                String baseUrl = ApkBuilderLocalServer.getInstance(ApkBuilderActivity.this).getBaseUrl() + "/";
+                ApkBuilderLocalServer server = ApkBuilderLocalServer.getInstance(ApkBuilderActivity.this);
+                String baseUrl = server.getBaseUrl() + "/";
+                String tokenParam = ApkBuilderLocalServer.QUERY_AUTH_TOKEN + "=" + server.getSessionToken();
                 if (openView != null && openView.matches("^[a-z]+$")) {
-                    baseUrl += "#" + openView;
+                    baseUrl += "#" + openView + "&" + tokenParam;
+                } else {
+                    baseUrl += "#" + tokenParam;
                 }
                 final String finalUrl = baseUrl;
                 runOnUiThread(() -> {
@@ -538,7 +547,14 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
         titleCol.addView(mInlineFullscreenSub);
         mInlineFullscreenBar.addView(titleCol);
 
+        Button inspectFsBtn = makeInlineBarBtn("🔍", "#263042", Color.parseColor("#38BDF8"));
+        inspectFsBtn.setOnClickListener(v -> setInlineInspectorEnabledInternal(!mInlineInspectorEnabled));
+        mInlineFullscreenBar.addView(inspectFsBtn);
+
         Button logBtn = makeInlineBarBtn("📋", "#263042", Color.parseColor("#FBBF24"));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        lLp.setMargins(dp(4), 0, 0, 0);
+        logBtn.setLayoutParams(lLp);
         logBtn.setOnClickListener(v -> toggleInlineConsole(!mInlineConsoleVisible));
         mInlineFullscreenBar.addView(logBtn);
 
@@ -561,6 +577,12 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         mInlineSandboxSurface.setBackgroundColor(Color.parseColor("#0F172A"));
         bodyLayer.addView(mInlineSandboxSurface);
+
+        mInlineInspectorOverlay = new InlineInspectorOverlayView(this);
+        mInlineInspectorOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mInlineInspectorOverlay.setVisibility(View.GONE);
+        bodyLayer.addView(mInlineInspectorOverlay);
 
         mInlineConsoleDrawer = new LinearLayout(this);
         mInlineConsoleDrawer.setOrientation(LinearLayout.VERTICAL);
@@ -611,6 +633,108 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
 
         bodyLayer.addView(mInlineConsoleDrawer);
         mInlineSandboxHost.addView(bodyLayer);
+    }
+
+    private void setInlineInspectorEnabledInternal(boolean enabled) {
+        mInlineInspectorEnabled = enabled;
+        if (mInlineInspectorOverlay != null) {
+            mInlineInspectorOverlay.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            if (!enabled) mInlineInspectorOverlay.clearHighlight();
+        }
+    }
+
+    private void highlightInlineViewBoundsInternal(int left, int top, int width, int height, @Nullable String label) {
+        if (mInlineInspectorOverlay == null) return;
+        if (!mInlineInspectorEnabled) {
+            mInlineInspectorEnabled = true;
+            mInlineInspectorOverlay.setVisibility(View.VISIBLE);
+        }
+        mInlineInspectorOverlay.setHighlight(new Rect(left, top, left + Math.max(1, width), top + Math.max(1, height)),
+            label != null ? label : "");
+    }
+
+    private void notifyJsInlineViewInspected(@NonNull JSONObject nodeJson) {
+        if (mWebView == null || isDestroyed()) return;
+        String jsCall = "window.__onInlineViewInspected && window.__onInlineViewInspected(" + nodeJson.toString() + ");";
+        runOnUiThread(() -> {
+            if (mWebView != null && !isDestroyed()) {
+                mWebView.evaluateJavascript(jsCall, null);
+            }
+        });
+    }
+
+    private final class InlineInspectorOverlayView extends View {
+        private final Paint mStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBadgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        @Nullable private Rect mHighlightRect;
+        @NonNull private String mHighlightLabel = "";
+
+        InlineInspectorOverlayView(@NonNull Context ctx) {
+            super(ctx);
+            mStrokePaint.setStyle(Paint.Style.STROKE);
+            mStrokePaint.setColor(Color.parseColor("#00F0FF"));
+            mStrokePaint.setStrokeWidth(dp(2));
+            mFillPaint.setStyle(Paint.Style.FILL);
+            mFillPaint.setColor(Color.argb(44, 0, 240, 255));
+            mBadgeBgPaint.setStyle(Paint.Style.FILL);
+            mBadgeBgPaint.setColor(Color.argb(232, 11, 17, 32));
+            mBadgeTextPaint.setColor(Color.parseColor("#00F0FF"));
+            mBadgeTextPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, getResources().getDisplayMetrics()));
+            mBadgeTextPaint.setTypeface(Typeface.MONOSPACE);
+        }
+
+        void setHighlight(@Nullable Rect r, @NonNull String label) {
+            mHighlightRect = r;
+            mHighlightLabel = label;
+            invalidate();
+        }
+
+        void clearHighlight() {
+            mHighlightRect = null;
+            mHighlightLabel = "";
+            invalidate();
+        }
+
+        @Override
+        @SuppressLint("ClickableViewAccessibility")
+        public boolean onTouchEvent(MotionEvent event) {
+            if (!mInlineInspectorEnabled) return false;
+            if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
+                LivePreviewViewInspector.HitResult hit = LivePreviewViewInspector.hitTestDeepestView(
+                    mInlineSandboxSurface, event.getX(), event.getY(),
+                    mInlineSession != null ? mInlineSession.guestResources : null);
+                if (hit != null) {
+                    String idStr = hit.metadata.optString("id", "");
+                    String lbl = hit.metadata.optString("simple_name", "View")
+                        + (idStr.isEmpty() ? "" : (" " + idStr))
+                        + " (" + hit.boundsInRoot.width() + "x" + hit.boundsInRoot.height() + ")";
+                    setHighlight(hit.boundsInRoot, lbl);
+                    if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                        notifyJsInlineViewInspected(hit.metadata);
+                    }
+                }
+            }
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (mHighlightRect == null) return;
+            canvas.drawRect(mHighlightRect, mFillPaint);
+            canvas.drawRect(mHighlightRect, mStrokePaint);
+            if (!mHighlightLabel.isEmpty()) {
+                float pad = dp(4);
+                float tw = mBadgeTextPaint.measureText(mHighlightLabel);
+                float th = mBadgeTextPaint.getTextSize() + pad * 2;
+                float bx = Math.max(0f, Math.min(getWidth() - tw - pad * 2, mHighlightRect.left));
+                float by = mHighlightRect.top >= th + dp(2) ? (mHighlightRect.top - th - dp(2)) : (mHighlightRect.top + dp(2));
+                canvas.drawRect(bx, by, bx + tw + pad * 2, by + th, mBadgeBgPaint);
+                canvas.drawText(mHighlightLabel, bx + pad, by + th - pad * 1.3f, mBadgeTextPaint);
+            }
+        }
     }
 
     private void toggleInlineConsole(boolean show) {
@@ -1215,6 +1339,16 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
         }
 
         @JavascriptInterface
+        @NonNull
+        public String getSessionToken() {
+            try {
+                return ApkBuilderLocalServer.getInstance(ApkBuilderActivity.this).getSessionToken();
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public void openTermuxTerminal() {
             runOnUiThread(() -> {
                 Intent i = new Intent(ApkBuilderActivity.this, TermuxActivity.class);
@@ -1248,8 +1382,11 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
                         svc.setAction(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.ACTION_SERVICE_EXECUTE);
                         svc.setData(Uri.fromFile(shBin));
                         svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_ARGUMENTS,
-                            new String[]{"-c", "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
-                                + " --shared-tmp --bind /sdcard:/sdcard; echo ''; echo '[PRoot shell exited]'; exec bash"});
+                            new String[]{"-c", "mkdir -p \"$HOME/" + ProotDesktopPreset.HOST_PROJECTS_REL_HOME + "\" 2>/dev/null || true; "
+                                + "echo '[PRoot] GitForge Studio projects mounted at " + ProotDesktopPreset.GUEST_WORKSPACE_MOUNT + "'; "
+                                + "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
+                                + " --shared-tmp --bind \"$HOME/" + ProotDesktopPreset.HOST_PROJECTS_REL_HOME + ":" + ProotDesktopPreset.GUEST_WORKSPACE_MOUNT
+                                + "\"; echo ''; echo '[PRoot shell exited]'; exec bash"});
                         svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_WORKDIR, TermuxConstants.TERMUX_HOME_DIR_PATH);
                         svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_BACKGROUND, false);
                         svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SESSION_ACTION,
@@ -1499,6 +1636,40 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
         @JavascriptInterface
         public void inlineSandboxRestart() {
             runOnUiThread(ApkBuilderActivity.this::restartInlineSandbox);
+        }
+
+        @JavascriptInterface
+        public void setInlineViewInspectorEnabled(boolean enabled) {
+            runOnUiThread(() -> setInlineInspectorEnabledInternal(enabled));
+        }
+
+        @JavascriptInterface
+        public void highlightInlineViewBounds(int left, int top, int width, int height, @Nullable String label) {
+            runOnUiThread(() -> highlightInlineViewBoundsInternal(left, top, width, height, label));
+        }
+
+        @JavascriptInterface
+        @NonNull
+        public String captureInlineViewHierarchy() {
+            final java.util.concurrent.atomic.AtomicReference<String> ref = new java.util.concurrent.atomic.AtomicReference<>("{\"ok\":true,\"nodes\":[]}");
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> {
+                try {
+                    JSONObject tree = LivePreviewViewInspector.inspectViewHierarchy(
+                        mInlineSandboxSurface,
+                        mInlineSession != null ? mInlineSession.guestResources : null);
+                    ref.set(tree.toString());
+                } catch (Throwable ignored) {
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ref.get();
         }
 
         @JavascriptInterface

@@ -322,7 +322,54 @@
                 </div>
               </div>
 
-              <div class="toolbar-row mt-8">
+              <!-- Two-Way Git Workflow Bar: Fetch, Pull --rebase, Branch Checkout/Create, Stash/Pop & Visual Diff -->
+              <div class="git-twoway-box mt-8" id="ghTwoWayGitBox">
+                <div class="toolbar-row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
+                  <div class="toolbar-row" style="gap:6px;flex-wrap:wrap">
+                    <strong style="font-size:12.5px">🔄 Local Git Sync &amp; Changes</strong>
+                    <span class="pill pill-blue mono" id="ghLocalBranchPill">Not a Git repo</span>
+                    <span class="pill pill-muted mono" id="ghAheadBehindPill">↑0 ↓0</span>
+                    <span class="pill pill-muted mono" id="ghDirtyCountPill">0 changed</span>
+                    <span class="pill pill-muted mono" id="ghStashCountPill" style="display:none">0 stashed</span>
+                  </div>
+                  <div class="toolbar-row" style="gap:5px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnGhGitFetch">🔄 Fetch</button>
+                    <button type="button" class="btn btn-primary btn-xs" id="btnGhGitPull">⬇ Pull (--rebase)</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnGhGitStash">📦 Stash</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnGhGitStashPop">📤 Pop</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnGhGitStatusRefresh">↻</button>
+                  </div>
+                </div>
+
+                <div class="toolbar-row mt-8" style="gap:6px;flex-wrap:wrap">
+                  <select id="ghLocalBranchSelect" class="select-input compact" style="min-width:140px" aria-label="Local Git Branch">
+                    <option value="">— Local branches —</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btnGhCheckoutLocalBranch">🌿 Checkout</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btnGhCreateLocalBranch">+ New Branch</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btnGhStageChangedOnly">☑ Stage Changed Only</button>
+                </div>
+
+                <!-- Changed Files Quick Staging + Diff List -->
+                <div id="ghChangedFilesList" class="git-changed-list mt-8"></div>
+
+                <!-- Pre-Commit Colorized Visual Diff Drawer -->
+                <div id="ghVisualDiffBox" class="git-diff-box mt-8" style="display:none">
+                  <div class="card-head" style="margin-bottom:6px">
+                    <div class="toolbar-row" style="gap:6px;flex-wrap:wrap">
+                      <strong class="mono" id="ghVisualDiffPath" style="font-size:12px">Diff</strong>
+                      <span class="pill pill-green mono" id="ghVisualDiffStats">+0 -0</span>
+                    </div>
+                    <div class="toolbar-row" style="gap:5px">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnGhDiffOpenEditor">💻 Edit</button>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btnGhDiffClose">✕</button>
+                    </div>
+                  </div>
+                  <div id="ghVisualDiffContent" class="git-diff-content mono"></div>
+                </div>
+              </div>
+
+              <div class="toolbar-row mt-12">
                 <select id="ghProjectSelect" class="select-input compact" aria-label="Project to push"></select>
                 <input id="ghFileFilter" class="input compact" placeholder="Filter files or folders..." />
                 <button type="button" class="btn btn-secondary btn-xs" id="btnGhStageAll">☑ Stage All Files</button>
@@ -422,13 +469,17 @@
             <div class="lp-stage-col">
               <div class="toolbar-row lp-stage-controls">
                 <select id="lpScreenSelect" class="select-input compact" aria-label="Screen or Layout"></select>
-                <select id="lpDevicePreset" class="select-input build-select" aria-label="Device Ratio">
-                  <option value="phone">9:16 Phone</option>
-                  <option value="compact">9:16 Compact</option>
-                  <option value="tablet">3:4 Tablet</option>
+                <select id="lpDevicePreset" class="select-input build-select" aria-label="Device Preset">
+                  <option value="phone">📱 Phone (360×640 · 9:16)</option>
+                  <option value="compact">📱 Compact (320×568)</option>
+                  <option value="tall">📱 Tall 20:9 (412×915)</option>
+                  <option value="foldable">📖 Foldable (580×680)</option>
+                  <option value="tablet">📟 Tablet (768×1024 · 3:4)</option>
                 </select>
+                <span class="pill pill-muted mono" id="lpViewportDimPill">360×640</span>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnLpRotate" title="Rotate Portrait / Landscape">↻ Rotate</button>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnLpThemeToggle" title="Toggle App Light / Dark Preview">☀/☾</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnLpToggleInspector" title="Tap widgets in Live Preview to inspect bounds, ID, padding &amp; click listeners">🔍 Inspect</button>
                 <button type="button" class="btn btn-ghost btn-xs active-toggle" id="btnLpAutoSync" title="Auto-refresh preview on code edits &amp; builds">● Live</button>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnLpRefreshNow">↻</button>
               </div>
@@ -473,14 +524,57 @@
                 <div id="lpManifestMeta" class="mt-8 muted" style="font-size:12px"></div>
               </div>
 
+              <!-- Interactive View Hierarchy & Widget Inspector Card -->
+              <div class="card" id="lpViewInspectorCard" style="display:none">
+                <div class="card-head">
+                  <div>
+                    <h3>🔍 Live View Inspector</h3>
+                    <div class="muted" style="font-size:11.5px">Tap any widget inside Live Preview (or pick from the tree) to inspect bounds &amp; properties.</div>
+                  </div>
+                  <div class="toolbar-row" style="gap:4px">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnLpCaptureHierarchy">🌳 Refresh Tree</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnLpAskAiWidget" style="display:none">✨ Ask AI</button>
+                  </div>
+                </div>
+                <div id="lpInspectorDetailsBox" class="lp-inspector-details mono mt-8">Inspector active — tap any widget on the preview screen.</div>
+                <div id="lpInspectorTreeList" class="lp-inspector-tree mt-8"></div>
+              </div>
+
               <div class="card">
                 <div class="card-head">
                   <h3>Live Runtime Events &amp; Device Logcat</h3>
                   <div class="toolbar-row" style="gap:4px">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnLpSendLogToAi" title="Send runtime log / crash to AI Assistant">✨ Ask AI</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnLpCopyLogcat" title="Copy filtered Logcat">📋</button>
                     <button type="button" class="btn btn-ghost btn-xs" id="btnLpRefreshLogcat">↻ Logcat</button>
                     <button type="button" class="btn btn-ghost btn-xs" id="btnLpClearLogcat">Clear</button>
                   </div>
                 </div>
+
+                <!-- Logcat Severity Filter Chips & Search Bar -->
+                <div class="toolbar-row mt-8" style="gap:5px;flex-wrap:wrap;justify-content:space-between">
+                  <div class="toolbar-row" style="gap:4px;flex-wrap:wrap" id="lpLogcatLevelChips">
+                    <button type="button" class="btn btn-secondary btn-xs lp-log-chip active" data-log-level="ALL">All</button>
+                    <button type="button" class="btn btn-ghost btn-xs lp-log-chip" data-log-level="ERROR" id="chipLpLogErr">E (0)</button>
+                    <button type="button" class="btn btn-ghost btn-xs lp-log-chip" data-log-level="WARN" id="chipLpLogWarn">W (0)</button>
+                    <button type="button" class="btn btn-ghost btn-xs lp-log-chip" data-log-level="INFO" id="chipLpLogInfo">I (0)</button>
+                  </div>
+                  <input id="lpLogcatSearchInput" class="input compact mono" style="flex:1;min-width:140px" placeholder="Filter tag or text..." autocomplete="off" />
+                </div>
+
+                <!-- Atomic Live Preview Crash-to-Fix Recovery Strip -->
+                <div id="lpCrashRecoveryBox" class="crash-recovery-box mt-8" style="display:none">
+                  <div class="toolbar-row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
+                    <strong style="font-size:12px;color:var(--red)">💥 Runtime Crash Detected</strong>
+                    <div class="toolbar-row" style="gap:5px">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnLpJumpToCrash" style="display:none">📍 Jump to Line</button>
+                      <button type="button" class="btn btn-primary btn-xs" id="btnLpFixCrashWithAi">✨ Fix Crash with AI</button>
+                    </div>
+                  </div>
+                  <div id="lpCrashSummary" class="muted mono mt-8" style="font-size:11.5px;word-break:break-word"></div>
+                  <div id="lpCrashFramesRow" class="toolbar-row mt-8" style="gap:5px;flex-wrap:wrap"></div>
+                </div>
+
                 <pre id="lpRuntimeLogPre" class="console-pre lp-logcat-pre">Interact with the app or tap ↻ Logcat to inspect real device runtime output.</pre>
               </div>
             </div>
@@ -502,6 +596,7 @@
                   <button type="button" class="btn btn-ghost btn-xs ide-zoom-readout mono" id="btnIdeZoomReset" title="Tap to reset zoom">100%</button>
                   <button type="button" class="btn btn-ghost btn-xs ide-zoom-btn" id="btnIdeZoomIn" aria-label="Zoom in">+</button>
                 </div>
+                <button type="button" class="btn btn-ghost btn-xs active-toggle" id="btnIdeToggleHighlight" title="Toggle offline syntax highlighting">🎨</button>
                 <button type="button" class="btn btn-primary btn-xs" id="btnIdeSave">💾 Save</button>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnIdeToggleSearch" aria-expanded="false">🔍</button>
                 <button type="button" class="btn btn-secondary btn-xs ide-drawer-trigger" id="btnIdeFilesDrawer" aria-expanded="false" aria-controls="ideFilesDrawer">
@@ -511,23 +606,57 @@
               </div>
             </div>
 
+            <!-- Multi-File Open Tabs Bar with Dirty Indicators -->
+            <div class="ide-tab-bar" id="ideTabBar" style="display:none" role="tablist" aria-label="Open Editor Tabs"></div>
+
             <div class="toolbar-row ide-search-bar" id="ideSearchBar" style="display:none">
               <button type="button" class="btn btn-secondary btn-xs" id="btnIdeNewFile">+ File</button>
-              <input id="ideSearchQuery" class="input compact" placeholder="Search in project..." />
+              <input id="ideSearchQuery" class="input compact" placeholder="Search across project..." />
               <input id="ideReplaceText" class="input compact" placeholder="Replace with..." />
-              <button type="button" class="btn btn-ghost btn-xs" id="btnIdeSearch">Find</button>
+              <label class="ide-search-flag" title="Match Case"><input type="checkbox" id="chkIdeSearchCase" /><span>Aa</span></label>
+              <label class="ide-search-flag" title="Regular Expression"><input type="checkbox" id="chkIdeSearchRegex" /><span>.*</span></label>
+              <button type="button" class="btn btn-primary btn-xs" id="btnIdeSearch">Find</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnIdeReplace">Replace All</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnIdeClearSearch" title="Clear results">✕</button>
             </div>
             <div id="ideSearchResults" class="search-results"></div>
           </div>
 
           <div class="ide-workspace" id="ideWorkspace">
-            <!-- Containerless Edge-to-Edge 2D Scrollable & Pinch-Zoomable Code Canvas -->
+            <!-- Containerless Edge-to-Edge 2D Scrollable & Pinch-Zoomable Code Canvas + Offline Syntax Layer -->
             <div class="ide-code-viewport" id="ideCodeViewport">
               <div class="ide-code-canvas" id="ideCodeCanvas">
                 <pre id="ideLineNumbers" class="line-numbers" aria-hidden="true">1</pre>
-                <textarea id="ideTextarea" class="code-textarea" wrap="off" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Open any Kotlin, Java, XML, Gradle, or AndroidManifest file..."></textarea>
+                <div class="ide-editor-stack" id="ideEditorStack">
+                  <pre id="ideHighlightLayer" class="code-highlight-layer" aria-hidden="true"></pre>
+                  <textarea id="ideTextarea" class="code-textarea syntax-on" wrap="off" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Open any Kotlin, Java, XML, Gradle, or AndroidManifest file..."></textarea>
+                </div>
               </div>
+            </div>
+
+            <!-- Sticky Mobile Coding Accessory Bar (Undo/Redo/Format/Line + Touch Symbols) -->
+            <div class="ide-symbol-bar" id="ideSymbolBar" role="toolbar" aria-label="Coding Accessory Bar">
+              <button type="button" class="ide-sym-btn ide-sym-act" id="btnIdeUndo" title="Undo (Ctrl+Z)">↩</button>
+              <button type="button" class="ide-sym-btn ide-sym-act" id="btnIdeRedo" title="Redo (Ctrl+Y)">↪</button>
+              <button type="button" class="ide-sym-btn ide-sym-act" data-ide-sym="  " title="Insert indent">⇥</button>
+              <button type="button" class="ide-sym-btn ide-sym-act" id="btnIdeFormat" title="Format current file">✨</button>
+              <button type="button" class="ide-sym-btn ide-sym-act" id="btnIdeGoToLine" title="Go to line (Ctrl+G)">📍</button>
+              <span class="ide-sym-sep" aria-hidden="true"></span>
+              <button type="button" class="ide-sym-btn" data-ide-pair="{}" title="Insert braces">{ }</button>
+              <button type="button" class="ide-sym-btn" data-ide-pair="()" title="Insert parentheses">( )</button>
+              <button type="button" class="ide-sym-btn" data-ide-pair="[]" title="Insert brackets">[ ]</button>
+              <button type="button" class="ide-sym-btn" data-ide-pair="<>" title="Insert angle brackets">&lt; &gt;</button>
+              <button type="button" class="ide-sym-btn" data-ide-pair='""' title="Insert quotes">""</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym=";" title="Semicolon">;</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="=" title="Equals">=</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym=" -> " title="Arrow">-&gt;</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym=" => " title="Fat arrow">=&gt;</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="// " title="Comment">//</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym=":" title="Colon">:</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="." title="Dot">.</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="$" title="Dollar">$</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="_" title="Underscore">_</button>
+              <button type="button" class="ide-sym-btn" data-ide-sym="/" title="Slash">/</button>
             </div>
 
             <!-- Separate Right-Side Project Files Drawer (Folder Structure) -->
@@ -669,11 +798,13 @@
                   <span class="muted mono" id="wwwSubtitle"></span>
                 </div>
                 <div class="toolbar-row" style="gap:6px">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btnWwwJumpToError" style="display:none">📍 Jump to Line</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btnRetryWithGradle" style="display:none">⚙ Retry Gradle</button>
                   <button type="button" class="btn btn-primary btn-xs" id="btnFixWithAi">✨ Fix With AI</button>
                   <button type="button" class="btn btn-danger btn-xs" id="btnCopyWhatWentWrong">📋 Copy Error</button>
                 </div>
               </div>
+              <div id="wwwFramesRow" class="toolbar-row mt-8" style="gap:5px;flex-wrap:wrap;display:none"></div>
               <pre id="whatWentWrongPre" class="www-pre"></pre>
             </div>
 
@@ -767,6 +898,7 @@
                   <span class="pill pill-muted mono" id="prootAudioPill">Audio Off</span>
                   <span class="pill pill-muted mono" id="prootVirglPill">VirGL Off</span>
                   <span class="pill pill-muted mono" id="prootKeepAlivePill">Keep-Alive Off</span>
+                  <span class="pill pill-blue mono" id="prootWorkspacePill" title="GitForge Studio projects are auto-mounted at /workspace inside every PRoot container">📂 /workspace</span>
                 </div>
                 <div class="muted mono mt-8" id="prootStorageSub" style="font-size:11.5px">Embedded Termux:X11 (:lorie) · Rootless ARM64 Containers</div>
               </div>
@@ -975,8 +1107,34 @@
               <div class="toolbar-row" style="gap:6px">
                 <span class="pill pill-muted mono" id="aiAgentRunBadge">Idle</span>
                 <button type="button" class="btn btn-danger btn-xs" id="btnAiAgentStop" style="display:none">■ Stop</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnAiToggleAudit" title="View persistent SQLite tool audit log">📜 Audit</button>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnAiAgentNewChat">+ New Chat</button>
               </div>
+            </div>
+
+            <!-- Persistent SQLite Session Switcher & Turn Budget Strip -->
+            <div class="toolbar-row mt-8" style="gap:6px;flex-wrap:wrap;justify-content:space-between">
+              <div class="toolbar-row" style="gap:6px;flex:1;min-width:190px">
+                <select id="aiSessionSelect" class="select-input build-select" style="flex:1;min-width:150px" aria-label="Saved AI Sessions">
+                  <option value="">Current AI Session</option>
+                </select>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnAiDeleteSession" title="Delete selected saved session">🗑</button>
+              </div>
+              <span class="pill pill-blue mono" id="aiBudgetPill" title="Session usage & configured per-turn budget">Steps: 0 · Tokens: 0</span>
+            </div>
+
+            <!-- Modular Android Skill Packs Strip (Auto-Routed or Tap to Pin up to 3) -->
+            <div class="ai-skills-bar mt-8" id="aiSkillPacksBar" aria-label="Android Skill Packs">
+              <button type="button" class="ai-skill-chip active" data-skill-id="auto" onclick="toggleAiSkillPack('auto')">✨ Auto Skills</button>
+            </div>
+
+            <!-- Collapsible Persistent Tool Audit Log Drawer -->
+            <div id="aiAuditDrawer" class="ai-audit-drawer mt-8" style="display:none">
+              <div class="card-head">
+                <strong style="font-size:12px">📜 Persistent Tool Execution Audit Log</strong>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnAiRefreshAudit">↻ Refresh</button>
+              </div>
+              <div id="aiAuditList" class="list-stack mt-8"></div>
             </div>
 
             <!-- Interactive Live Conversation & Tool Execution Feed -->
@@ -1143,6 +1301,14 @@
                 </select>
               </div>
               <div>
+                <label>AI Agent Max Steps / Turn (1–30)</label>
+                <input id="setAiMaxSteps" type="number" min="1" max="30" class="input" value="12" />
+              </div>
+              <div>
+                <label>AI Agent Max Tokens / Turn (0 = Unlimited)</label>
+                <input id="setAiMaxTokens" type="number" min="0" max="500000" step="2000" class="input" value="60000" />
+              </div>
+              <div>
                 <label>Optional Gemini API Model</label>
                 <input id="setGeminiModel" class="input" value="gemini-2.5-flash" />
               </div>
@@ -1293,7 +1459,8 @@
         <div><label>Package Identifier</label><input id="npPkg" class="input" placeholder="com.example.myshoppingapp" /></div>
         <div><label>Language</label><select id="npLang" class="select-input"><option value="kotlin">Kotlin</option><option value="java">Java</option></select></div>
         <div><label>UI Framework</label><select id="npUi" class="select-input"><option value="xml">Android XML Views</option><option value="compose">Jetpack Compose</option></select></div>
-        <div><label>Compile SDK</label><input id="npSdk" type="number" class="input" value="35" /></div>
+        <div><label>Build Stack (AGP / Gradle)</label><select id="npAgpStack" class="select-input"><option value="agp9">AGP 9.0 + Gradle 9.0 (Built-In Kotlin)</option><option value="agp8">AGP 8.6.1 + Gradle 8.7 (Classic)</option></select></div>
+        <div><label>Compile SDK</label><input id="npSdk" type="number" class="input" value="36" /></div>
         <div><label>Java Version</label><select id="npJava" class="select-input"><option value="17">JDK 17</option><option value="21">JDK 21</option></select></div>
       </div>
       <div class="toolbar-row mt-16" style="justify-content:flex-end">
@@ -1340,6 +1507,9 @@
       <button type="button" class="btn btn-danger btn-xs" id="btnAiFloatStop" style="display:none">■ Stop</button>
       <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatNewChat">+ New</button>
     </div>
+    <div class="ai-skills-bar ai-float-skills-bar" id="aiFloatSkillPacksBar" aria-label="Floating Android Skill Packs">
+      <button type="button" class="ai-skill-chip active" data-skill-id="auto" onclick="toggleAiSkillPack('auto')">✨ Auto</button>
+    </div>
 
     <!-- Live Synchronized Conversation & Tool Execution Stream -->
     <div id="aiFloatChatThread" class="ai-chat-thread ai-float-thread">
@@ -1369,6 +1539,16 @@
   </aside>
 
   <div id="toast" class="toast"></div>
-  <script src="/app.js"></script>
+  <!-- Modular Zero-Bundler Studio Frontend (10 Focused Domain Modules) -->
+  <script src="/js/core.js"></script>
+  <script src="/js/projects.js"></script>
+  <script src="/js/preview.js"></script>
+  <script src="/js/editor.js"></script>
+  <script src="/js/build.js"></script>
+  <script src="/js/resources_proot.js"></script>
+  <script src="/js/exports_settings.js"></script>
+  <script src="/js/ai.js"></script>
+  <script src="/js/github.js"></script>
+  <script src="/js/boot.js"></script>
 </body>
 </html>

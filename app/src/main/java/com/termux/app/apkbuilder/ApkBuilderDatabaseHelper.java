@@ -23,7 +23,7 @@ import java.util.List;
 public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "hybrid_apk_builder_v1.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
     public static final String DEFAULT_OWNER_ID = "local_developer";
 
     private static volatile ApkBuilderDatabaseHelper sInstance;
@@ -142,7 +142,51 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_build_project ON BUILD_JOB(project_id, started_at DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_req_job ON BUILD_REQUIREMENT(build_job_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_usage_res ON CACHE_USAGE(cache_resource_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS AGENT_SESSION (" +
+            "session_id TEXT PRIMARY KEY, " +
+            "owner_id TEXT NOT NULL, " +
+            "project_id TEXT NOT NULL DEFAULT '', " +
+            "title TEXT NOT NULL DEFAULT 'New AI Session', " +
+            "status TEXT NOT NULL DEFAULT 'IDLE', " +
+            "auto_approve INTEGER NOT NULL DEFAULT 1, " +
+            "timeline_json TEXT NOT NULL DEFAULT '[]', " +
+            "llm_history_json TEXT NOT NULL DEFAULT '[]', " +
+            "total_steps INTEGER NOT NULL DEFAULT 0, " +
+            "total_tool_calls INTEGER NOT NULL DEFAULT 0, " +
+            "total_input_tokens INTEGER NOT NULL DEFAULT 0, " +
+            "total_output_tokens INTEGER NOT NULL DEFAULT 0, " +
+            "max_steps_per_turn INTEGER NOT NULL DEFAULT 12, " +
+            "max_tokens_per_turn INTEGER NOT NULL DEFAULT 60000, " +
+            "created_at INTEGER NOT NULL, " +
+            "updated_at INTEGER NOT NULL)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS AGENT_AUDIT_LOG (" +
+            "id TEXT PRIMARY KEY, " +
+            "session_id TEXT NOT NULL, " +
+            "owner_id TEXT NOT NULL, " +
+            "project_id TEXT NOT NULL DEFAULT '', " +
+            "step INTEGER NOT NULL DEFAULT 0, " +
+            "tool_name TEXT NOT NULL, " +
+            "args_summary TEXT NOT NULL DEFAULT '', " +
+            "status TEXT NOT NULL, " +
+            "mutated INTEGER NOT NULL DEFAULT 0, " +
+            "exit_code INTEGER, " +
+            "duration_ms INTEGER NOT NULL DEFAULT 0, " +
+            "output_snippet TEXT NOT NULL DEFAULT '', " +
+            "created_at INTEGER NOT NULL)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS AGENT_CHECKPOINT (" +
+            "batch_id TEXT PRIMARY KEY, " +
+            "session_id TEXT NOT NULL, " +
+            "owner_id TEXT NOT NULL, " +
+            "project_id TEXT NOT NULL, " +
+            "originals_json TEXT NOT NULL, " +
+            "created_at INTEGER NOT NULL)");
+
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_artifact_project ON BUILD_ARTIFACT(project_id, created_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_agent_session_owner ON AGENT_SESSION(owner_id, project_id, updated_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_agent_audit_session ON AGENT_AUDIT_LOG(owner_id, session_id, created_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_agent_cp_session ON AGENT_CHECKPOINT(session_id, owner_id)");
     }
 
     @Override
@@ -837,6 +881,214 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
     public boolean deleteAiConfig(@NonNull String ownerId) {
         SQLiteDatabase db = getWritableDatabase();
         return db.delete("AI_CONFIG", "owner_id=?", new String[]{ownerId}) > 0;
+    }
+
+    // =========================================================================
+    // PERSISTENT AI AGENT SESSIONS, TOOL AUDIT LOGS & ROLLBACK CHECKPOINTS
+    // =========================================================================
+
+    public void upsertAgentSession(@NonNull JSONObject s) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        long now = System.currentTimeMillis();
+        cv.put("session_id", s.optString("session_id"));
+        cv.put("owner_id", s.optString("owner_id", DEFAULT_OWNER_ID));
+        cv.put("project_id", s.optString("project_id", ""));
+        cv.put("title", s.optString("title", "New AI Session"));
+        cv.put("status", s.optString("status", "IDLE"));
+        cv.put("auto_approve", s.optBoolean("auto_approve", true) ? 1 : 0);
+        cv.put("timeline_json", s.optString("timeline_json", "[]"));
+        cv.put("llm_history_json", s.optString("llm_history_json", "[]"));
+        cv.put("total_steps", s.optInt("total_steps", 0));
+        cv.put("total_tool_calls", s.optInt("total_tool_calls", 0));
+        cv.put("total_input_tokens", s.optLong("total_input_tokens", 0L));
+        cv.put("total_output_tokens", s.optLong("total_output_tokens", 0L));
+        cv.put("max_steps_per_turn", s.optInt("max_steps_per_turn", 12));
+        cv.put("max_tokens_per_turn", s.optInt("max_tokens_per_turn", 60000));
+        cv.put("created_at", s.optLong("created_at", now));
+        cv.put("updated_at", s.optLong("updated_at", now));
+        db.insertWithOnConflict("AGENT_SESSION", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        checkpointQuietly(db);
+    }
+
+    @Nullable
+    public JSONObject getAgentSession(@NonNull String sessionId, @NonNull String ownerId) {
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor c = db.query("AGENT_SESSION", null, "session_id=? AND owner_id=?",
+                new String[]{sessionId, ownerId}, null, null, null, "1")) {
+            if (c.moveToFirst()) return agentSessionFromCursor(c, true);
+        }
+        return null;
+    }
+
+    @Nullable
+    public JSONObject getLatestAgentSessionForProject(@NonNull String ownerId, @Nullable String projectId) {
+        SQLiteDatabase db = getReadableDatabase();
+        String cleanProj = projectId != null ? projectId.trim() : "";
+        String sel = cleanProj.isEmpty() ? "owner_id=?" : "owner_id=? AND project_id=?";
+        String[] selArgs = cleanProj.isEmpty() ? new String[]{ownerId} : new String[]{ownerId, cleanProj};
+        try (Cursor c = db.query("AGENT_SESSION", null, sel, selArgs, null, null, "updated_at DESC", "1")) {
+            if (c.moveToFirst()) return agentSessionFromCursor(c, true);
+        }
+        return null;
+    }
+
+    @NonNull
+    public List<JSONObject> listAgentSessions(@NonNull String ownerId, @Nullable String projectId, int limit) {
+        List<JSONObject> out = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        String cleanProj = projectId != null ? projectId.trim() : "";
+        String sel = cleanProj.isEmpty() ? "owner_id=?" : "owner_id=? AND (project_id=? OR project_id='')";
+        String[] selArgs = cleanProj.isEmpty() ? new String[]{ownerId} : new String[]{ownerId, cleanProj};
+        String lim = String.valueOf(Math.max(1, Math.min(100, limit)));
+        try (Cursor c = db.query("AGENT_SESSION", null, sel, selArgs, null, null, "updated_at DESC", lim)) {
+            while (c.moveToNext()) out.add(agentSessionFromCursor(c, false));
+        }
+        return out;
+    }
+
+    public boolean deleteAgentSession(@NonNull String sessionId, @NonNull String ownerId) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("AGENT_AUDIT_LOG", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId});
+        db.delete("AGENT_CHECKPOINT", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId});
+        boolean removed = db.delete("AGENT_SESSION", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId}) > 0;
+        if (removed) checkpointQuietly(db);
+        return removed;
+    }
+
+    public void insertAgentAuditEntry(@NonNull JSONObject entry) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("id", entry.optString("id"));
+        cv.put("session_id", entry.optString("session_id"));
+        cv.put("owner_id", entry.optString("owner_id", DEFAULT_OWNER_ID));
+        cv.put("project_id", entry.optString("project_id", ""));
+        cv.put("step", entry.optInt("step", 0));
+        cv.put("tool_name", entry.optString("tool_name", ""));
+        cv.put("args_summary", entry.optString("args_summary", ""));
+        cv.put("status", entry.optString("status", "DONE"));
+        cv.put("mutated", entry.optBoolean("mutated", false) ? 1 : 0);
+        if (entry.has("exit_code") && !entry.isNull("exit_code")) {
+            cv.put("exit_code", entry.optInt("exit_code"));
+        } else {
+            cv.putNull("exit_code");
+        }
+        cv.put("duration_ms", entry.optLong("duration_ms", 0L));
+        cv.put("output_snippet", entry.optString("output_snippet", ""));
+        cv.put("created_at", entry.optLong("created_at", System.currentTimeMillis()));
+        db.insertWithOnConflict("AGENT_AUDIT_LOG", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    @NonNull
+    public List<JSONObject> listAgentAuditLogs(@NonNull String ownerId, @Nullable String sessionId, int limit) {
+        List<JSONObject> out = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        String cleanSess = sessionId != null ? sessionId.trim() : "";
+        String sel = cleanSess.isEmpty() ? "owner_id=?" : "owner_id=? AND session_id=?";
+        String[] selArgs = cleanSess.isEmpty() ? new String[]{ownerId} : new String[]{ownerId, cleanSess};
+        String lim = String.valueOf(Math.max(1, Math.min(200, limit)));
+        try (Cursor c = db.query("AGENT_AUDIT_LOG", null, sel, selArgs, null, null, "created_at DESC", lim)) {
+            while (c.moveToNext()) {
+                JSONObject o = new JSONObject();
+                try {
+                    o.put("id", c.getString(c.getColumnIndexOrThrow("id")));
+                    o.put("session_id", c.getString(c.getColumnIndexOrThrow("session_id")));
+                    o.put("owner_id", c.getString(c.getColumnIndexOrThrow("owner_id")));
+                    o.put("project_id", c.getString(c.getColumnIndexOrThrow("project_id")));
+                    o.put("step", c.getInt(c.getColumnIndexOrThrow("step")));
+                    o.put("tool_name", c.getString(c.getColumnIndexOrThrow("tool_name")));
+                    o.put("args_summary", c.getString(c.getColumnIndexOrThrow("args_summary")));
+                    o.put("status", c.getString(c.getColumnIndexOrThrow("status")));
+                    o.put("mutated", c.getInt(c.getColumnIndexOrThrow("mutated")) == 1);
+                    int ecIdx = c.getColumnIndexOrThrow("exit_code");
+                    if (!c.isNull(ecIdx)) o.put("exit_code", c.getInt(ecIdx));
+                    o.put("duration_ms", c.getLong(c.getColumnIndexOrThrow("duration_ms")));
+                    o.put("output_snippet", c.getString(c.getColumnIndexOrThrow("output_snippet")));
+                    o.put("created_at", c.getLong(c.getColumnIndexOrThrow("created_at")));
+                } catch (Exception ignored) {
+                }
+                out.add(o);
+            }
+        }
+        return out;
+    }
+
+    public void upsertAgentCheckpoint(@NonNull String batchId, @NonNull String sessionId,
+                                      @NonNull String ownerId, @NonNull String projectId,
+                                      @NonNull String originalsJson) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("batch_id", batchId);
+        cv.put("session_id", sessionId);
+        cv.put("owner_id", ownerId);
+        cv.put("project_id", projectId);
+        cv.put("originals_json", originalsJson);
+        cv.put("created_at", System.currentTimeMillis());
+        db.insertWithOnConflict("AGENT_CHECKPOINT", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        checkpointQuietly(db);
+    }
+
+    @Nullable
+    public JSONObject getAgentCheckpoint(@NonNull String batchId, @NonNull String sessionId, @NonNull String ownerId) {
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor c = db.query("AGENT_CHECKPOINT", null, "batch_id=? AND session_id=? AND owner_id=?",
+                new String[]{batchId, sessionId, ownerId}, null, null, null, "1")) {
+            if (c.moveToFirst()) {
+                JSONObject o = new JSONObject();
+                try {
+                    o.put("batch_id", c.getString(c.getColumnIndexOrThrow("batch_id")));
+                    o.put("session_id", c.getString(c.getColumnIndexOrThrow("session_id")));
+                    o.put("owner_id", c.getString(c.getColumnIndexOrThrow("owner_id")));
+                    o.put("project_id", c.getString(c.getColumnIndexOrThrow("project_id")));
+                    o.put("originals_json", c.getString(c.getColumnIndexOrThrow("originals_json")));
+                    o.put("created_at", c.getLong(c.getColumnIndexOrThrow("created_at")));
+                } catch (Exception ignored) {
+                }
+                return o;
+            }
+        }
+        return null;
+    }
+
+    public boolean deleteAgentCheckpoint(@NonNull String batchId, @NonNull String ownerId) {
+        SQLiteDatabase db = getWritableDatabase();
+        boolean removed = db.delete("AGENT_CHECKPOINT", "batch_id=? AND owner_id=?", new String[]{batchId, ownerId}) > 0;
+        if (removed) checkpointQuietly(db);
+        return removed;
+    }
+
+    @NonNull
+    private static JSONObject agentSessionFromCursor(@NonNull Cursor c, boolean includeFullPayloads) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("session_id", c.getString(c.getColumnIndexOrThrow("session_id")));
+            o.put("owner_id", c.getString(c.getColumnIndexOrThrow("owner_id")));
+            o.put("project_id", c.getString(c.getColumnIndexOrThrow("project_id")));
+            o.put("title", c.getString(c.getColumnIndexOrThrow("title")));
+            o.put("status", c.getString(c.getColumnIndexOrThrow("status")));
+            o.put("auto_approve", c.getInt(c.getColumnIndexOrThrow("auto_approve")) == 1);
+            String tlRaw = c.getString(c.getColumnIndexOrThrow("timeline_json"));
+            int msgCount = 0;
+            try {
+                msgCount = new JSONArray(tlRaw).length();
+            } catch (Exception ignored) {
+            }
+            o.put("timeline_count", msgCount);
+            if (includeFullPayloads) {
+                o.put("timeline_json", tlRaw);
+                o.put("llm_history_json", c.getString(c.getColumnIndexOrThrow("llm_history_json")));
+            }
+            o.put("total_steps", c.getInt(c.getColumnIndexOrThrow("total_steps")));
+            o.put("total_tool_calls", c.getInt(c.getColumnIndexOrThrow("total_tool_calls")));
+            o.put("total_input_tokens", c.getLong(c.getColumnIndexOrThrow("total_input_tokens")));
+            o.put("total_output_tokens", c.getLong(c.getColumnIndexOrThrow("total_output_tokens")));
+            o.put("max_steps_per_turn", c.getInt(c.getColumnIndexOrThrow("max_steps_per_turn")));
+            o.put("max_tokens_per_turn", c.getInt(c.getColumnIndexOrThrow("max_tokens_per_turn")));
+            o.put("created_at", c.getLong(c.getColumnIndexOrThrow("created_at")));
+            o.put("updated_at", c.getLong(c.getColumnIndexOrThrow("updated_at")));
+        } catch (Exception ignored) {
+        }
+        return o;
     }
 
     @NonNull

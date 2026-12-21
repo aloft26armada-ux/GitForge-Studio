@@ -877,6 +877,7 @@ public final class ApkSigningAndAnalyzerManager {
         int minSdk = 0;
         int targetSdk = 0;
         String certSha256 = "";
+        PackageInfo parsedPkgInfo = null;
 
         if ("apk".equalsIgnoreCase(artifactType)) {
             try {
@@ -884,6 +885,7 @@ public final class ApkSigningAndAnalyzerManager {
                 int flags = PackageManager.GET_PERMISSIONS
                     | (Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES);
                 PackageInfo pi = pm.getPackageArchiveInfo(artifactFile.getAbsolutePath(), flags);
+                parsedPkgInfo = pi;
                 if (pi != null) {
                     pkgName = pi.packageName != null ? pi.packageName : "";
                     versionName = pi.versionName != null ? pi.versionName : "";
@@ -925,6 +927,7 @@ public final class ApkSigningAndAnalyzerManager {
         meta.put("requested_permissions", permsArr);
         meta.put("signing_certificate_sha256", certSha256);
         meta.put("is_signed", !certSha256.isEmpty());
+        meta.put("quality_report", ApkQualityAndAlignmentAnalyzer.analyze(artifactFile, artifactType, parsedPkgInfo));
         return meta;
     }
 

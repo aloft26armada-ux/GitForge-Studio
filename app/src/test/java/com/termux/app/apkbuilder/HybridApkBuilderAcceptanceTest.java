@@ -2478,4 +2478,600 @@ public class HybridApkBuilderAcceptanceTest {
         ProjectManagerAndScaffolder.writeText(appBuildGradle, "// v2 fixed configuration cache compatibility\n");
         assertFalse(TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(metaDir, "proj_cc", projDir));
     }
+
+    @Test
+    public void test43_fix77LoopbackSessionTokenOriginLockAndDnsRebindingGuard() {
+        // 1. Per-launch 256-bit random session tokens must be 64 hex chars and unique
+        String tok1 = ApkBuilderLocalServer.generateSessionToken();
+        String tok2 = ApkBuilderLocalServer.generateSessionToken();
+        assertEquals(64, tok1.length());
+        assertTrue(tok1.matches("^[0-9a-f]{64}$"));
+        assertFalse(tok1.equals(tok2));
+
+        // 2. Authorization checks: reject empty/wrong token; accept header, Bearer, and query param
+        Map<String, String> emptyMap = java.util.Collections.emptyMap();
+        assertFalse(ApkBuilderLocalServer.isAuthorizedRequest(tok1, emptyMap, emptyMap, false));
+        assertFalse(ApkBuilderLocalServer.isAuthorizedRequest(tok1,
+            java.util.Collections.singletonMap("x-gitforge-token", tok2), emptyMap, false));
+
+        assertTrue(ApkBuilderLocalServer.isAuthorizedRequest(tok1,
+            java.util.Collections.singletonMap("x-gitforge-token", tok1), emptyMap, false));
+        assertTrue(ApkBuilderLocalServer.isAuthorizedRequest(tok1,
+            java.util.Collections.singletonMap("authorization", "Bearer " + tok1), emptyMap, false));
+        assertTrue(ApkBuilderLocalServer.isAuthorizedRequest(tok1,
+            emptyMap, java.util.Collections.singletonMap("gf_token", tok1), false));
+
+        // Preview cookie must ONLY authorize preview-asset requests (never mutating APIs!)
+        Map<String, String> cookieHdr = java.util.Collections.singletonMap("cookie", "gf_preview_token=" + tok1);
+        assertFalse("Cookie must NOT authorize general /api/* endpoints",
+            ApkBuilderLocalServer.isAuthorizedRequest(tok1, cookieHdr, emptyMap, false));
+        assertTrue("Cookie may authorize scoped preview-asset sub-resources",
+            ApkBuilderLocalServer.isAuthorizedRequest(tok1, cookieHdr, emptyMap, true));
+
+        // 3. Strict Origin lock on bound loopback port
+        assertTrue(ApkBuilderLocalServer.isAllowedOrigin(null, 18790));
+        assertTrue(ApkBuilderLocalServer.isAllowedOrigin("http://127.0.0.1:18790", 18790));
+        assertTrue(ApkBuilderLocalServer.isAllowedOrigin("http://localhost:18790", 18790));
+        assertFalse(ApkBuilderLocalServer.isAllowedOrigin("https://evil.example.com", 18790));
+        assertFalse(ApkBuilderLocalServer.isAllowedOrigin("http://127.0.0.1:9999", 18790));
+        assertFalse(ApkBuilderLocalServer.isAllowedOrigin("null", 18790));
+        assertEquals("http://127.0.0.1:18790", ApkBuilderLocalServer.resolveCorsAllowOrigin(null, 18790));
+        assertEquals("http://localhost:18790", ApkBuilderLocalServer.resolveCorsAllowOrigin("http://localhost:18790", 18790));
+
+        // 4. DNS rebinding Host header guard
+        assertTrue(ApkBuilderLocalServer.isAllowedHostHeader("127.0.0.1:18790", 18790));
+        assertTrue(ApkBuilderLocalServer.isAllowedHostHeader("localhost:18790", 18790));
+        assertFalse(ApkBuilderLocalServer.isAllowedHostHeader("rebind.attacker.com:18790", 18790));
+        assertFalse(ApkBuilderLocalServer.isAllowedHostHeader("127.0.0.1:9999", 18790));
+    }
+
+    @Test
+    public void test44_fix78PersistentAiSessionsAuditLogRollbackAcrossRestartAndTurnBudget() throws Exception {
+        String owner = "user_f78";
+        JSONObject proj = mProjects.createProject(owner, "PersistAiApp", "com.demo.persistai", "java", "xml", "java_native", null);
+        String projId = proj.getString("id");
+        File projDir = new File(proj.getString("source_location"));
+        File targetFile = new File(projDir, "app/src/main/assets/hello.txt");
+        ProjectManagerAndScaffolder.writeText(targetFile, "ORIGINAL_CONTENT");
+
+        final AtomicInteger llmTurn = new AtomicInteger(0);
+        AiAppAssistantEngine.AiHttpClient mockLlm = (method, url, headers, body) -> {
+            int step = llmTurn.incrementAndGet();
+            String replyJson;
+            if (step == 1) {
+                replyJson = "{\"thought\":\"Update hello.txt and check with shell.\","
+                    + "\"tool_calls\":["
+                    + "{\"tool\":\"write_file\",\"args\":{\"path\":\"app/src/main/assets/hello.txt\",\"content\":\"MUTATED_BY_AI\"}},"
+                    + "{\"tool\":\"run_termux_command\",\"args\":{\"command\":\"echo audit-ok\"}}"
+                    + "],\"final_response\":\"\"}";
+            } else {
+                replyJson = "{\"thought\":\"Verified mutation.\",\"tool_calls\":[],"
+                    + "\"final_response\":\"Updated hello.txt and verified.\"}";
+            }
+            JSONObject resp = new JSONObject()
+                .put("choices", new org.json.JSONArray().put(
+                    new JSONObject().put("message", new JSONObject().put("content", replyJson))))
+                .put("usage", new JSONObject().put("prompt_tokens", 120).put("completion_tokens", 45));
+            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+        };
+        AiAgentOrchestrator.ShellRunner mockShell = (workDir, cmd, timeout, cancel, procRef) ->
+            new AiAgentOrchestrator.ShellResult(0, "audit-ok\n", false);
+        AiAgentOrchestrator.FileDownloader mockDl = (url, dest) -> new JSONObject().put("size_bytes", 0).put("sha256", "");
+
+        AiAppAssistantEngine ai = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, mockLlm);
+        ai.saveAiConfig(owner, new JSONObject()
+            .put("provider", "openai")
+            .put("api_key", "sk-test-fix78-1234567890abcdef")
+            .put("model_id", "gpt-4o-mini"));
+
+        // 1. Run agent turn on Orchestrator #1
+        AiAgentOrchestrator orch1 = new AiAgentOrchestrator(mCtx, mDb, mProjects, ai, mockShell, mockDl);
+        JSONObject sess1 = orch1.runUserTurnSynchronously(owner, new JSONObject()
+            .put("project_id", projId)
+            .put("message", "Update hello.txt and verify")
+            .put("auto_approve", true));
+        String sessionId = sess1.getString("session_id");
+        assertEquals("MUTATED_BY_AI", BuildRequirementDetector.readFileQuietly(targetFile));
+        assertEquals(2, sess1.getInt("total_steps"));
+        assertEquals(2, sess1.getInt("total_tool_calls"));
+        assertEquals(240L, sess1.getLong("total_input_tokens"));
+        assertEquals(90L, sess1.getLong("total_output_tokens"));
+
+        // Find saved patch_batch_id from assistant reply
+        String batchId = "";
+        org.json.JSONArray tl1 = sess1.getJSONArray("timeline");
+        for (int i = 0; i < tl1.length(); i++) {
+            JSONObject item = tl1.getJSONObject(i);
+            if ("assistant".equals(item.optString("type")) && !item.optString("patch_batch_id", "").isEmpty()) {
+                batchId = item.getString("patch_batch_id");
+            }
+        }
+        assertFalse("Expected persisted rollback batchId", batchId.isEmpty());
+
+        // 2. Simulate full app restart with a brand-new AiAgentOrchestrator #2 against same SQLite DB
+        AiAgentOrchestrator orch2 = new AiAgentOrchestrator(mCtx, mDb, mProjects, ai, mockShell, mockDl);
+        JSONObject restored = orch2.getOrCreateSessionState(owner, sessionId, projId);
+        assertEquals(sessionId, restored.getString("session_id"));
+        assertEquals(2, restored.getInt("total_steps"));
+        assertEquals(2, restored.getInt("total_tool_calls"));
+        assertEquals(240L, restored.getLong("total_input_tokens"));
+        assertTrue(restored.getJSONArray("timeline").length() >= 4);
+
+        // 3. Verify persistent Tool Audit Log survived restart
+        JSONObject audit = orch2.listAuditLogs(owner, sessionId, 50);
+        assertTrue(audit.getBoolean("ok"));
+        assertEquals(2, audit.getJSONArray("entries").length());
+
+        // 4. Verify rollback checkpoint works AFTER restart and restores ORIGINAL_CONTENT!
+        JSONObject rb = orch2.rollbackTurnCheckpoint(owner, sessionId, batchId);
+        assertTrue(rb.getBoolean("ok"));
+        assertEquals(1, rb.getInt("rolled_back_count"));
+        assertEquals("ORIGINAL_CONTENT", BuildRequirementDetector.readFileQuietly(targetFile));
+
+        // 5. Verify Turn Token Budget enforces cap and stops runaway loops gracefully
+        AiAppAssistantEngine.AiHttpClient loopingLlm = (method, url, headers, body) -> {
+            String replyJson = "{\"thought\":\"Keep looping\",\"tool_calls\":[{\"tool\":\"list_files\",\"args\":{}}],\"final_response\":\"\"}";
+            JSONObject resp = new JSONObject()
+                .put("choices", new org.json.JSONArray().put(
+                    new JSONObject().put("message", new JSONObject().put("content", replyJson))))
+                .put("usage", new JSONObject().put("prompt_tokens", 1000).put("completion_tokens", 500));
+            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+        };
+        AiAppAssistantEngine aiBudget = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, loopingLlm);
+        AiAgentOrchestrator orchBudget = new AiAgentOrchestrator(mCtx, mDb, mProjects, aiBudget, mockShell, mockDl);
+        JSONObject budgetSess = orchBudget.runUserTurnSynchronously(owner, new JSONObject()
+            .put("project_id", projId)
+            .put("message", "Test token budget")
+            .put("max_steps", 10)
+            .put("max_tokens", 1200)
+            .put("auto_approve", true));
+        assertTrue("Expected token budget pause message",
+            budgetSess.getJSONArray("timeline").toString().contains("turn token budget reached"));
+        assertEquals("Should have stopped after 1 step exceeding 1200 tokens", 1, budgetSess.getInt("total_steps"));
+    }
+
+    @Test
+    public void test45_fix79AtomicCrashToFixRecoveryFrameResolutionAndSnippets() throws Exception {
+        File projDir = new File(mTempRoot, "crash_proj");
+        File mainKt = new File(projDir, "app/src/main/java/com/demo/crash/MainActivity.kt");
+        File layoutXml = new File(projDir, "app/src/main/res/layout/activity_main.xml");
+        File appGradle = new File(projDir, "app/build.gradle");
+
+        StringBuilder ktSrc = new StringBuilder();
+        for (int i = 1; i <= 20; i++) {
+            ktSrc.append(i == 12 ? "        val x = brokenCall()\n" : ("        // line " + i + "\n"));
+        }
+        ProjectManagerAndScaffolder.writeText(mainKt, ktSrc.toString());
+        ProjectManagerAndScaffolder.writeText(layoutXml, "<LinearLayout>\n  <TextView/>\n  <BrokenTag/>\n</LinearLayout>\n");
+        ProjectManagerAndScaffolder.writeText(appGradle, "plugins {}\nandroid {\n  compileSdk 35\n}\n");
+
+        // 1. Android runtime stack trace: must skip android.app.* framework frames & resolve user's MainActivity.kt:12
+        String runtimeTrace =
+            "java.lang.RuntimeException: Unable to start activity\n"
+            + "    at android.app.ActivityThread.performLaunchActivity(ActivityThread.java:3600)\n"
+            + "Caused by: java.lang.NullPointerException: Attempt to invoke virtual method on null\n"
+            + "    at com.demo.crash.MainActivity.onCreate(MainActivity.kt:12)\n";
+
+        JSONObject rtRes = CrashRecoveryAnalyzer.analyze(projDir, runtimeTrace, "runtime");
+        assertTrue(rtRes.getBoolean("ok"));
+        assertTrue(rtRes.getBoolean("has_crash"));
+        assertTrue(rtRes.getString("exception_summary").contains("NullPointerException"));
+        JSONObject primary = rtRes.getJSONObject("primary_frame");
+        assertEquals("app/src/main/java/com/demo/crash/MainActivity.kt", primary.getString("path"));
+        assertEquals(12, primary.getInt("line"));
+        assertTrue("Snippet must highlight crashing line 12 with >> marker",
+            primary.getString("snippet").contains(">>   12 |         val x = brokenCall()"));
+        assertTrue(rtRes.getString("ai_prompt_bundle").contains("app/src/main/java/com/demo/crash/MainActivity.kt:12"));
+
+        // 2. Gradle + Kotlin + XML compiler build error parsing
+        String buildErr =
+            "e: file://" + mainKt.getAbsolutePath() + ":12:17 Unresolved reference: brokenCall\n"
+            + layoutXml.getAbsolutePath() + ":3: error: resource style/Missing not found.\n"
+            + "Build file '" + appGradle.getAbsolutePath() + "' line: 3\n";
+        JSONObject bRes = CrashRecoveryAnalyzer.analyze(projDir, buildErr, "build");
+        assertTrue(bRes.getBoolean("has_crash"));
+        assertEquals(3, bRes.getJSONArray("frames").length());
+        assertEquals("app/src/main/java/com/demo/crash/MainActivity.kt", bRes.getJSONArray("frames").getJSONObject(0).getString("path"));
+        assertEquals("app/src/main/res/layout/activity_main.xml", bRes.getJSONArray("frames").getJSONObject(1).getString("path"));
+        assertEquals(3, bRes.getJSONArray("frames").getJSONObject(1).getInt("line"));
+        assertEquals("app/build.gradle", bRes.getJSONArray("frames").getJSONObject(2).getString("path"));
+        assertEquals(3, bRes.getJSONArray("frames").getJSONObject(2).getInt("line"));
+    }
+
+    @Test
+    public void test46_fix80GlobalSearchCaseInsensitiveRegexAndReplace() throws Exception {
+        File projDir = new File(mTempRoot, "search_proj");
+        File f1 = new File(projDir, "app/src/main/java/com/demo/Alpha.kt");
+        File f2 = new File(projDir, "app/src/main/res/values/strings.xml");
+        ProjectManagerAndScaffolder.writeText(f1, "val greeting = \"HelloWorld\"\nval other = \"helloworld\"\n");
+        ProjectManagerAndScaffolder.writeText(f2, "<resources><string name=\"app\">HELLOWORLD_42</string></resources>\n");
+
+        // Case-insensitive literal search finds all 3 lines across 2 files
+        org.json.JSONArray ciHits = mProjects.searchInProject(projDir, "helloworld", null, false, false);
+        assertEquals(3, ciHits.length());
+
+        // Case-sensitive literal search finds only exact match
+        org.json.JSONArray csHits = mProjects.searchInProject(projDir, "HelloWorld", null, true, false);
+        assertEquals(1, csHits.length());
+        assertEquals(1, csHits.getJSONObject(0).getInt("line"));
+
+        // Regex search & replace
+        org.json.JSONArray rxHits = mProjects.searchInProject(projDir, "HELLOWORLD_\\d+", "GITFORGE_99", true, true);
+        assertEquals(1, rxHits.length());
+        assertTrue(BuildRequirementDetector.readFileQuietly(f2).contains("GITFORGE_99"));
+    }
+
+    @Test
+    public void test47_fix81TwoWayGitWorkflowStatusDiffPullRebaseBranchAndStash() throws Exception {
+        // 1. Verify strict branch name validator
+        assertTrue(LocalGitWorkflowManager.isValidBranchName("main"));
+        assertTrue(LocalGitWorkflowManager.isValidBranchName("feature/git-diff-ui"));
+        assertFalse(LocalGitWorkflowManager.isValidBranchName("-rf"));
+        assertFalse(LocalGitWorkflowManager.isValidBranchName("bad..branch"));
+        assertFalse(LocalGitWorkflowManager.isValidBranchName("a b"));
+
+        // 2. Prepare synthetic project with .git folder, modified file, untracked file, and secret file
+        File projDir = new File(mTempRoot, "git_twoway_proj");
+        new File(projDir, ".git").mkdirs();
+        File modFile = new File(projDir, "app/src/main/java/App.kt");
+        File newFile = new File(projDir, "app/src/main/assets/note.txt");
+        File secretFile = new File(projDir, "keystore.properties");
+        ProjectManagerAndScaffolder.writeText(modFile, "fun main() { println(\"v2\") }\n");
+        ProjectManagerAndScaffolder.writeText(newFile, "hello new file\nline 2\n");
+        ProjectManagerAndScaffolder.writeText(secretFile, "storePassword=secret\n");
+
+        final java.util.List<String> recordedCmds = new java.util.ArrayList<>();
+        LocalGitWorkflowManager.GitCommandExecutor mockGit = (workDir, token, gitArgs, timeoutSec) -> {
+            String joined = String.join(" ", gitArgs);
+            recordedCmds.add(joined);
+            if (joined.startsWith("status --porcelain=v1")) {
+                return new LocalGitWorkflowManager.GitResult(0,
+                    "## main...origin/main [ahead 2, behind 1]\n"
+                    + " M app/src/main/java/App.kt\n"
+                    + "?? app/src/main/assets/note.txt\n"
+                    + "?? keystore.properties\n");
+            }
+            if (joined.startsWith("remote get-url origin")) {
+                return new LocalGitWorkflowManager.GitResult(0, "https://github.com/octo/demo.git\n");
+            }
+            if (joined.equals("branch --format=%(refname:short)")) {
+                return new LocalGitWorkflowManager.GitResult(0, "main\nfeature/ui\n");
+            }
+            if (joined.startsWith("branch -r")) {
+                return new LocalGitWorkflowManager.GitResult(0, "origin/main\norigin/release\n");
+            }
+            if (joined.startsWith("stash list")) {
+                return new LocalGitWorkflowManager.GitResult(0, "stash@{0}|WIP on main: quick save\n");
+            }
+            if (joined.startsWith("diff --no-color HEAD -- app/src/main/java/App.kt")) {
+                return new LocalGitWorkflowManager.GitResult(0,
+                    "--- a/app/src/main/java/App.kt\n+++ b/app/src/main/java/App.kt\n@@ -1 +1 @@\n-fun main() { println(\"v1\") }\n+fun main() { println(\"v2\") }\n");
+            }
+            if (joined.startsWith("diff --no-color")) {
+                return new LocalGitWorkflowManager.GitResult(0, "");
+            }
+            return new LocalGitWorkflowManager.GitResult(0, "OK: " + joined + "\n");
+        };
+
+        LocalGitWorkflowManager gitMgr = new LocalGitWorkflowManager(mCtx, mProjects, mockGit);
+
+        // 3. Status parsing (branch, ahead/behind, stashes, changed_files with secret filtered out)
+        JSONObject st = gitMgr.getWorkspaceStatus(projDir, "https://github.com/octo/demo.git");
+        assertTrue(st.getBoolean("ok"));
+        assertTrue(st.getBoolean("is_git_repo"));
+        assertEquals("main", st.getString("current_branch"));
+        assertEquals(2, st.getInt("ahead"));
+        assertEquals(1, st.getInt("behind"));
+        assertEquals("keystore.properties must be filtered out of changed_files", 2, st.getJSONArray("changed_files").length());
+        assertEquals(1, st.getJSONArray("stashes").length());
+
+        // 4. Visual Diff for tracked modified file, untracked new file, and blocked secret file
+        JSONObject diffMod = gitMgr.getFileDiff(projDir, "app/src/main/java/App.kt");
+        assertTrue(diffMod.getBoolean("ok"));
+        assertEquals(1, diffMod.getInt("additions"));
+        assertEquals(1, diffMod.getInt("deletions"));
+        assertTrue(diffMod.getString("diff").contains("+fun main()"));
+
+        JSONObject diffNew = gitMgr.getFileDiff(projDir, "app/src/main/assets/note.txt");
+        assertTrue(diffNew.getBoolean("ok"));
+        assertTrue(diffNew.getBoolean("untracked"));
+        assertTrue(diffNew.getString("diff").contains("+hello new file"));
+
+        JSONObject diffSecret = gitMgr.getFileDiff(projDir, "keystore.properties");
+        assertFalse("Blocked secret file must never return diff", diffSecret.getBoolean("ok"));
+
+        // 5. Fetch, Pull --rebase --autostash, Branch Create, and Stash Push/Pop
+        assertTrue(gitMgr.fetchRemote(projDir, "ghp_secret_tok", "https://github.com/octo/demo.git").getBoolean("ok"));
+        assertTrue(gitMgr.pullFromRemote(projDir, "ghp_secret_tok", "https://github.com/octo/demo.git", "main", true).getBoolean("ok"));
+        assertTrue(gitMgr.checkoutOrCreateBranch(projDir, "https://github.com/octo/demo.git", "feature/v2", true).getBoolean("ok"));
+        assertTrue(gitMgr.runStashAction(projDir, "https://github.com/octo/demo.git", "push", "wip", true, null).getBoolean("ok"));
+        assertTrue(gitMgr.runStashAction(projDir, "https://github.com/octo/demo.git", "pop", null, false, "stash@{0}").getBoolean("ok"));
+
+        assertTrue(recordedCmds.contains("fetch --all --prune"));
+        assertTrue(recordedCmds.contains("pull --rebase --autostash origin main"));
+        assertTrue(recordedCmds.contains("checkout -b feature/v2"));
+        assertTrue(recordedCmds.contains("stash push -u -m wip"));
+        assertTrue(recordedCmds.contains("stash pop stash@{0}"));
+    }
+
+    @Test
+    public void test48_fix82ModularAndroidSkillPacksAutoRoutingExplicitOverrideAndPromptInjection() throws Exception {
+        // 1. Catalog exposes all 6 modular Android skill packs
+        assertEquals(6, AiAndroidSkillRegistry.getAllPacks().size());
+        assertEquals(6, AiAndroidSkillRegistry.getCatalogJson().length());
+
+        // 2. Auto-routing picks domain-matched skills without bloating prompt (max 2 auto skills)
+        List<AiAndroidSkillRegistry.SkillPack> composePicked = AiAndroidSkillRegistry.selectRelevantSkills(
+            null, null, "Build a Material 3 Jetpack Compose Scaffold with LazyColumn", "", null);
+        assertFalse(composePicked.isEmpty());
+        assertEquals("compose_m3", composePicked.get(0).id);
+        assertTrue(composePicked.size() <= AiAndroidSkillRegistry.MAX_AUTO_SKILLS);
+
+        List<AiAndroidSkillRegistry.SkillPack> ndkPicked = AiAndroidSkillRegistry.selectRelevantSkills(
+            null, null, "Fix CMakeLists.txt 16KB ELF page-size and libc++_static link error", "", null);
+        assertFalse(ndkPicked.isEmpty());
+        assertEquals("ndk_termux_arm64", ndkPicked.get(0).id);
+
+        List<AiAndroidSkillRegistry.SkillPack> prootPicked = AiAndroidSkillRegistry.selectRelevantSkills(
+            null, null, "Arch Linux PRoot XFCE bwrap glycin crash on embedded Termux:X11", "", null);
+        assertFalse(prootPicked.isEmpty());
+        assertEquals("proot_x11", prootPicked.get(0).id);
+
+        // 3. Explicit override respects pinned skills & enforces MAX_EXPLICIT_SKILLS cap (3)
+        List<AiAndroidSkillRegistry.SkillPack> capped = AiAndroidSkillRegistry.selectRelevantSkills(
+            null, null, "Hello", "", java.util.Arrays.asList("agp9_gradle", "compose_m3", "ndk_termux_arm64", "proot_x11"));
+        assertEquals(AiAndroidSkillRegistry.MAX_EXPLICIT_SKILLS, capped.size());
+        assertEquals("agp9_gradle", capped.get(0).id);
+
+        // 4. End-to-end AiAgentOrchestrator injects matched skill pack into LLM system prompt
+        final java.util.concurrent.atomic.AtomicReference<String> capturedBody = new java.util.concurrent.atomic.AtomicReference<>("");
+        AiAppAssistantEngine.AiHttpClient capturingLlm = (method, url, headers, body) -> {
+            capturedBody.set(body);
+            String replyJson = "{\"thought\":\"Applied skill guidance.\",\"tool_calls\":[],\"final_response\":\"Ready.\"}";
+            JSONObject resp = new JSONObject()
+                .put("choices", new org.json.JSONArray().put(
+                    new JSONObject().put("message", new JSONObject().put("content", replyJson))));
+            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+        };
+        AiAgentOrchestrator.ShellRunner noopShell = (wd, c, t, cf, pr) -> new AiAgentOrchestrator.ShellResult(0, "", false);
+        AiAgentOrchestrator.FileDownloader noopDl = (u, d) -> new JSONObject().put("size_bytes", 0).put("sha256", "");
+
+        AiAppAssistantEngine ai = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, capturingLlm);
+        ai.saveAiConfig("user_f82", new JSONObject()
+            .put("provider", "openai")
+            .put("api_key", "sk-test-fix82-1234567890abcdef")
+            .put("model_id", "gpt-4o-mini"));
+
+        AiAgentOrchestrator orch = new AiAgentOrchestrator(mCtx, mDb, mProjects, ai, noopShell, noopDl);
+        JSONObject sess = orch.runUserTurnSynchronously("user_f82", new JSONObject()
+            .put("project_id", "")
+            .put("message", "Migrate our build.gradle to AGP 9 configuration cache cleanly")
+            .put("skills", new org.json.JSONArray().put("agp9_gradle").put("android_security_perf")));
+
+        assertTrue("System prompt must include ACTIVE ANDROID SKILL PACKS section",
+            capturedBody.get().contains("ACTIVE ANDROID SKILL PACKS"));
+        assertTrue("System prompt must contain AGP 9 builtInKotlin guidance",
+            capturedBody.get().contains("builtInKotlin"));
+        assertTrue("System prompt must contain PendingIntent FLAG_IMMUTABLE security guidance",
+            capturedBody.get().contains("FLAG_IMMUTABLE"));
+        assertEquals(2, sess.getJSONArray("active_skills").length());
+        assertEquals("agp9_gradle", sess.getJSONArray("active_skills").getString(0));
+    }
+
+    @Test
+    public void test49_fix83LivePreviewDevToolsLogcatFilterAndViewInspector() throws Exception {
+        String sampleLogcat =
+            "12-21 19:01:00.100  1000  1000 I ActivityManager: Start proc com.demo.app\n"
+            + "12-21 19:01:01.200  1000  1000 W Glide: Failed to load image url\n"
+            + "12-21 19:01:02.300  1000  1000 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            + "Caused by: java.lang.NullPointerException: missing view\n"
+            + "12-21 19:01:03.400  1000  1000 D MainActivity: onCreate finished\n";
+
+        // 1. ALL filter returns complete counts
+        JSONObject allRes = LivePreviewViewInspector.filterLogcatLines(sampleLogcat, "ALL", "");
+        assertTrue(allRes.getBoolean("ok"));
+        assertEquals(5, allRes.getInt("total_lines"));
+        assertEquals(5, allRes.getInt("matched_lines"));
+        assertEquals(2, allRes.getInt("error_count"));
+        assertEquals(1, allRes.getInt("warn_count"));
+        assertEquals(1, allRes.getInt("info_count"));
+
+        // 2. ERROR filter returns only fatal/exception lines
+        JSONObject errRes = LivePreviewViewInspector.filterLogcatLines(sampleLogcat, "ERROR", "");
+        assertEquals(2, errRes.getInt("matched_lines"));
+        assertTrue(errRes.getString("filtered_logs").contains("NullPointerException"));
+        assertFalse(errRes.getString("filtered_logs").contains("Glide"));
+
+        // 3. WARN filter includes WARN + ERROR; keyword search narrows to tag/substring
+        JSONObject warnTag = LivePreviewViewInspector.filterLogcatLines(sampleLogcat, "WARN", "glide");
+        assertEquals(1, warnTag.getInt("matched_lines"));
+        assertTrue(warnTag.getString("filtered_logs").contains("Failed to load image"));
+
+        // 4. Live Android View hierarchy & hit-testing on Robolectric views
+        android.widget.LinearLayout rootLayout = new android.widget.LinearLayout(mCtx);
+        rootLayout.layout(0, 0, 360, 640);
+        android.widget.Button btn = new android.widget.Button(mCtx);
+        btn.setText("Click Me");
+        btn.setPadding(8, 6, 8, 6);
+        btn.setOnClickListener(v -> {});
+        rootLayout.addView(btn);
+        btn.layout(20, 40, 220, 120);
+
+        JSONObject tree = LivePreviewViewInspector.inspectViewHierarchy(rootLayout, null);
+        assertTrue(tree.getBoolean("ok"));
+        assertEquals(1, tree.getInt("node_count"));
+        JSONObject btnNode = tree.getJSONArray("nodes").getJSONObject(0);
+        assertEquals("Button", btnNode.getString("simple_name"));
+        assertEquals("Click Me", btnNode.getString("text"));
+        assertEquals(200, btnNode.getInt("width"));
+        assertEquals(80, btnNode.getInt("height"));
+        assertTrue(btnNode.getBoolean("has_click_listener"));
+
+        LivePreviewViewInspector.HitResult hit = LivePreviewViewInspector.hitTestDeepestView(rootLayout, 100f, 80f, null);
+        assertNotNull("Expected tap at (100,80) to hit Button", hit);
+        assertEquals("Button", hit.metadata.getString("simple_name"));
+        assertNull("Expected tap outside Button at (300,500) to miss", LivePreviewViewInspector.hitTestDeepestView(rootLayout, 300f, 500f, null));
+    }
+
+    @Test
+    public void test50_fix84ApkSizeBreakdownAnd16KbElfPageAlignmentAnalyzer() throws Exception {
+        // Helper to craft minimal valid little-endian ELF64 binary with 1 PT_LOAD segment having given p_align
+        java.util.function.LongFunction<byte[]> makeElf64 = (long pAlign) -> {
+            byte[] buf = new byte[128];
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            buf[0] = 0x7f; buf[1] = 'E'; buf[2] = 'L'; buf[3] = 'F';
+            buf[4] = 2; // ELFCLASS64
+            buf[5] = 1; // ELFDATA2LSB
+            bb.putLong(32, 64L);      // e_phoff = 64
+            bb.putShort(54, (short) 56); // e_phentsize = 56
+            bb.putShort(56, (short) 1);  // e_phnum = 1
+            // Program header at offset 64: p_type=1 (PT_LOAD), p_align at +48
+            bb.putInt(64, 1);
+            bb.putLong(64 + 48, pAlign);
+            return buf;
+        };
+
+        byte[] elf16k = makeElf64.apply(16384L);
+        byte[] elf4k = makeElf64.apply(4096L);
+
+        // 1. Direct ELF alignment parser tests
+        ApkQualityAndAlignmentAnalyzer.ElfAlignmentResult r16 = ApkQualityAndAlignmentAnalyzer.inspectElfBytes(elf16k);
+        assertTrue(r16.validElf);
+        assertTrue(r16.is64Bit);
+        assertEquals(16384L, r16.minPtLoadAlign);
+        assertTrue(r16.aligned16Kb);
+
+        ApkQualityAndAlignmentAnalyzer.ElfAlignmentResult r4 = ApkQualityAndAlignmentAnalyzer.inspectElfBytes(elf4k);
+        assertTrue(r4.validElf);
+        assertEquals(4096L, r4.minPtLoadAlign);
+        assertFalse(r4.aligned16Kb);
+
+        // 2. Build synthetic APK containing DEX, resources, assets, 16KB lib, 4KB lib, and x86_64 emulator lib
+        File apkFile = new File(mTempRoot, "qa_test_app.apk");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(apkFile))) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write("<manifest/>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("classes.dex"));
+            zos.write(new byte[4096]);
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("assets/bundle.js"));
+            zos.write(new byte[2048]);
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("lib/arm64-v8a/libgood16k.so"));
+            zos.write(elf16k);
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("lib/arm64-v8a/libbad4k.so"));
+            zos.write(elf4k);
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("lib/x86_64/libemu16k.so"));
+            zos.write(elf16k);
+            zos.closeEntry();
+        }
+
+        JSONObject qr = ApkQualityAndAlignmentAnalyzer.analyze(apkFile, "apk", null);
+        assertTrue(qr.getBoolean("ok"));
+        assertEquals(1, qr.getInt("dex_count"));
+        assertEquals(3, qr.getInt("native_lib_count"));
+        assertEquals("FAIL", qr.getString("page_16kb_status"));
+        assertEquals(2, qr.getInt("page_16kb_aligned_count"));
+        assertEquals(1, qr.getInt("page_16kb_unaligned_count"));
+        assertEquals(5, qr.getJSONArray("size_breakdown").length());
+        assertEquals(2, qr.getJSONArray("abis").length());
+
+        // Warnings must flag both PAGE_16KB_UNALIGNED and EMULATOR_ABIS_BUNDLED
+        String warningsStr = qr.getJSONArray("warnings").toString();
+        assertTrue(warningsStr.contains("PAGE_16KB_UNALIGNED"));
+        assertTrue(warningsStr.contains("EMULATOR_ABIS_BUNDLED"));
+    }
+
+    @Test
+    public void test51_fix85Agp9ModernTemplatesAndProotWorkspaceMount() throws Exception {
+        // 1. Templates catalog exposes both AGP 9.0 templates
+        org.json.JSONArray tpls = mProjects.getTemplatesCatalog();
+        assertEquals(8, tpls.length());
+        assertEquals("agp9_compose_m3", tpls.getJSONObject(0).getString("id"));
+        assertEquals("9.0.0", tpls.getJSONObject(0).getString("agp_version"));
+        assertEquals("agp9_kotlin_xml", tpls.getJSONObject(1).getString("id"));
+
+        // 2. Scaffold AGP 9.0 Compose + Material 3 project (built-in Kotlin, no legacy kotlin.android plugin)
+        JSONObject agp9Compose = mProjects.createProject("user_f85", "ModernCompose", "com.demo.moderncompose",
+            "kotlin", "compose", "agp9_compose_m3", null);
+        File cDir = new File(agp9Compose.getString("source_location"));
+        String cProps = BuildRequirementDetector.readFileQuietly(new File(cDir, "gradle.properties"));
+        String cWrap = BuildRequirementDetector.readFileQuietly(new File(cDir, "gradle/wrapper/gradle-wrapper.properties"));
+        String cRoot = BuildRequirementDetector.readFileQuietly(new File(cDir, "build.gradle"));
+        String cApp = BuildRequirementDetector.readFileQuietly(new File(cDir, "app/build.gradle"));
+        String cMainKt = BuildRequirementDetector.readFileQuietly(new File(cDir, "app/src/main/java/com/demo/moderncompose/MainActivity.kt"));
+
+        assertTrue(cProps.contains("android.builtInKotlin=true"));
+        assertTrue(cProps.contains("org.gradle.configuration-cache=true"));
+        assertTrue(cWrap.contains("gradle-9.0.0-bin.zip"));
+        assertTrue(cRoot.contains("id 'com.android.application' version '9.0.0'"));
+        assertTrue(cRoot.contains("org.jetbrains.kotlin.plugin.compose"));
+        assertFalse("AGP 9.0 built-in Kotlin must NOT apply legacy org.jetbrains.kotlin.android plugin",
+            cRoot.contains("org.jetbrains.kotlin.android"));
+        assertFalse(cApp.contains("org.jetbrains.kotlin.android"));
+        assertTrue(cApp.contains("androidComponents {"));
+        assertTrue(cApp.contains("androidx.compose:compose-bom:"));
+        assertTrue(cMainKt.contains("enableEdgeToEdge()"));
+        assertTrue(cMainKt.contains("Scaffold("));
+
+        // 3. Scaffold AGP 9.0 Kotlin XML template
+        JSONObject agp9Xml = mProjects.createProject("user_f85", "ModernXml", "com.demo.modernxml",
+            "kotlin", "xml", "agp9_kotlin_xml", null);
+        File xDir = new File(agp9Xml.getString("source_location"));
+        String xApp = BuildRequirementDetector.readFileQuietly(new File(xDir, "app/build.gradle"));
+        assertTrue(xApp.contains("viewBinding true"));
+        assertTrue(xApp.contains("androidComponents {"));
+        assertTrue(new File(xDir, "app/src/main/res/layout/activity_main.xml").isFile());
+
+        // 4. PRoot /workspace project mount wired into X11 desktop launch & exec scripts
+        String x11Script = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "/data/app/lib/arm64", "archlinux", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_SOFTWARE, true);
+        assertTrue(x11Script.contains("--bind \"$HOME/apkbuilder-projects:/workspace\""));
+        assertTrue(x11Script.contains("\"$HOME/apkbuilder-projects\""));
+
+        String execScript = ProotDistroManager.buildExecCommandScript("ubuntu", "ls -la /workspace");
+        assertTrue(execScript.contains("mkdir -p \"$HOME/apkbuilder-projects\""));
+        assertTrue(execScript.contains("--bind \"$HOME/apkbuilder-projects:/workspace\""));
+    }
+
+    @Test
+    public void test52_fix86ModularFrontendStudioArchitectureAndAssetServing() throws Exception {
+        // 1. Verify MIME resolution for modular JS/MJS/CSS/HTML assets
+        assertEquals("application/javascript; charset=utf-8", ApkBuilderLocalServer.guessMime("js/core.js"));
+        assertEquals("application/javascript; charset=utf-8", ApkBuilderLocalServer.guessMime("js/editor.mjs"));
+        assertEquals("text/css; charset=utf-8", ApkBuilderLocalServer.guessMime("styles.css"));
+        assertEquals("text/html; charset=utf-8", ApkBuilderLocalServer.guessMime("index.html"));
+
+        // 2. Verify all 10 modular studio JS assets exist in APK assets and are wired in index.html
+        android.content.res.AssetManager am = mCtx.getAssets();
+        String indexHtml;
+        try (java.io.InputStream is = am.open("apk_builder_studio/index.html")) {
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            indexHtml = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+        assertFalse("Monolithic /app.js script tag should be replaced by modular /js/*.js scripts",
+            indexHtml.contains("src=\"/app.js\""));
+
+        String[] expectedModules = new String[]{
+            "js/core.js", "js/projects.js", "js/preview.js", "js/editor.js", "js/build.js",
+            "js/resources_proot.js", "js/exports_settings.js", "js/ai.js", "js/github.js", "js/boot.js"
+        };
+        for (String mod : expectedModules) {
+            assertTrue("index.html must load /" + mod, indexHtml.contains("src=\"/" + mod + "\""));
+            try (java.io.InputStream mis = am.open("apk_builder_studio/" + mod)) {
+                assertTrue("Module asset must be non-empty: " + mod, mis.read() != -1);
+            }
+        }
+    }
 }

@@ -23,6 +23,8 @@ public final class ProotDesktopPreset {
     public static final String GPU_VIRGL = "virgl";
     public static final String GPU_TURNIP = "turnip";
     public static final String GUEST_CLEAN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    public static final String GUEST_WORKSPACE_MOUNT = "/workspace";
+    public static final String HOST_PROJECTS_REL_HOME = "apkbuilder-projects";
 
     private ProotDesktopPreset() {
     }
@@ -360,7 +362,7 @@ public final class ProotDesktopPreset {
         sb.append("set -e\n");
         sb.append("unset LD_PRELOAD\n");
         sb.append("STATE_DIR=\"$HOME/.gitforge-proot\"\n");
-        sb.append("mkdir -p \"$STATE_DIR\" \"$PREFIX/tmp/.X11-unix\" 2>/dev/null || true\n");
+        sb.append("mkdir -p \"$STATE_DIR\" \"$PREFIX/tmp/.X11-unix\" \"$HOME/").append(HOST_PROJECTS_REL_HOME).append("\" 2>/dev/null || true\n");
         sb.append("chmod 1777 \"$PREFIX/tmp\" \"$PREFIX/tmp/.X11-unix\" 2>/dev/null || true\n");
         sb.append("export TMPDIR=\"$PREFIX/tmp\"\n");
 
@@ -469,7 +471,8 @@ public final class ProotDesktopPreset {
         sb.append("echo '[PRoot] Launching ").append(de.toUpperCase(Locale.US))
           .append(" desktop for ").append(safeAlias).append(" (GPU='\"$EFFECTIVE_GPU\"', Audio='\"$PULSE_READY\"')...'\n");
         sb.append("nohup proot-distro login ").append(shQuote(safeAlias))
-          .append(" --shared-tmp -- /bin/sh -c ")
+          .append(" --shared-tmp --bind \"$HOME/").append(HOST_PROJECTS_REL_HOME).append(":").append(GUEST_WORKSPACE_MOUNT)
+          .append("\" -- /bin/sh -c ")
           .append(shQuote(guestLaunch)).append(" _ \"$EFFECTIVE_GPU\" \"$PULSE_READY\"")
           .append(" > \"$STATE_DIR/x11-session.log\" 2>&1 &\n");
         sb.append("SESS_PID=$!\n");

@@ -1330,6 +1330,9 @@ public final class AiAppAssistantEngine {
         if (effectiveModel.isEmpty()) effectiveModel = spec.recommendedModel;
 
         String text;
+        long inputTokens = 0L;
+        long outputTokens = 0L;
+        boolean usageEstimated = false;
         if ("gemini".equals(spec.protocol)) {
             String url = cleanBase + "/models/" + URLEncoder.encode(effectiveModel, "UTF-8")
                 + ":generateContent?key=" + URLEncoder.encode(apiKey, "UTF-8");
@@ -1362,6 +1365,11 @@ public final class AiAppAssistantEngine {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < parts.length(); i++) sb.append(parts.getJSONObject(i).optString("text", ""));
             text = sb.toString();
+            JSONObject um = json.optJSONObject("usageMetadata");
+            if (um != null) {
+                inputTokens = Math.max(0L, um.optLong("promptTokenCount", 0L));
+                outputTokens = Math.max(0L, um.optLong("candidatesTokenCount", 0L));
+            }
         } else if ("anthropic".equals(spec.protocol)) {
             String url = cleanBase + "/messages";
             JSONArray messages = new JSONArray();
@@ -1395,6 +1403,11 @@ public final class AiAppAssistantEngine {
                 }
             }
             text = sb.toString();
+            JSONObject usage = json.optJSONObject("usage");
+            if (usage != null) {
+                inputTokens = Math.max(0L, usage.optLong("input_tokens", 0L));
+                outputTokens = Math.max(0L, usage.optLong("output_tokens", 0L));
+            }
         } else {
             String url = cleanBase + "/chat/completions";
             JSONArray messages = new JSONArray();
@@ -1421,13 +1434,29 @@ public final class AiAppAssistantEngine {
             if (choices == null || choices.length() == 0) throw new IOException(spec.displayName + " returned no choices.");
             JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
             text = msg != null ? msg.optString("content", "") : "";
+            JSONObject usage = json.optJSONObject("usage");
+            if (usage != null) {
+                inputTokens = Math.max(0L, usage.optLong("prompt_tokens", usage.optLong("input_tokens", 0L)));
+                outputTokens = Math.max(0L, usage.optLong("completion_tokens", usage.optLong("output_tokens", 0L)));
+            }
+        }
+
+        if (inputTokens == 0L && outputTokens == 0L) {
+            long promptChars = systemPrompt.length();
+            for (JSONObject t : turns) promptChars += t.optString("content", "").length();
+            inputTokens = Math.max(1L, promptChars / 4L);
+            outputTokens = Math.max(1L, text.length() / 4L);
+            usageEstimated = true;
         }
 
         return new JSONObject()
             .put("text", text)
             .put("provider", spec.id)
             .put("provider_name", spec.displayName)
-            .put("model_id", effectiveModel);
+            .put("model_id", effectiveModel)
+            .put("input_tokens", inputTokens)
+            .put("output_tokens", outputTokens)
+            .put("usage_estimated", usageEstimated);
     }
 
     public boolean hasConfiguredApiKey(@NonNull String ownerId) {

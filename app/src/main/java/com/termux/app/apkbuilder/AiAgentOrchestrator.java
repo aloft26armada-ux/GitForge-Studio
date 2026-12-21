@@ -1,6 +1,7 @@
 package com.termux.app.apkbuilder;
 
 import android.content.Context;
+import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -61,8 +62,10 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class AiAgentOrchestrator {
 
-    private static final int MAX_AGENT_STEPS_PER_TURN = 12;
+    public static final int DEFAULT_MAX_STEPS_PER_TURN = 12;
+    public static final int DEFAULT_MAX_TOKENS_PER_TURN = 60_000;
     private static final int MAX_LLM_HISTORY_TURNS = 28;
+    private static final int MAX_PERSISTED_TIMELINE_ITEMS = 160;
     private static final long MAX_DOWNLOAD_BYTES = 100L * 1024L * 1024L;
     private static final int MAX_TOOL_OUTPUT_CHARS = 14_000;
 
@@ -120,9 +123,19 @@ public final class AiAgentOrchestrator {
         final String sessionId;
         final String ownerId;
         volatile String projectId;
+        volatile String title = "New AI Session";
         volatile String status = "IDLE"; // IDLE | RUNNING | AWAITING_APPROVAL
         volatile String statusMessage = "Ready";
         volatile boolean autoApprove = true;
+        volatile int totalSteps = 0;
+        volatile int totalToolCalls = 0;
+        volatile long totalInputTokens = 0L;
+        volatile long totalOutputTokens = 0L;
+        volatile int maxStepsPerTurn = DEFAULT_MAX_STEPS_PER_TURN;
+        volatile int maxTokensPerTurn = DEFAULT_MAX_TOKENS_PER_TURN;
+        volatile List<String> activeSkills = Collections.emptyList();
+        final long createdAt;
+        volatile long updatedAt;
         final AtomicBoolean cancelFlag = new AtomicBoolean(false);
         final AtomicReference<Process> activeProcess = new AtomicReference<>(null);
         volatile PendingApproval pendingApproval = null;
@@ -131,10 +144,12 @@ public final class AiAgentOrchestrator {
         final List<JSONObject> llmHistory = Collections.synchronizedList(new ArrayList<>());
         final ConcurrentHashMap<String, TurnCheckpoint> checkpoints = new ConcurrentHashMap<>();
 
-        AgentSession(String sessionId, String ownerId, String projectId) {
+        AgentSession(String sessionId, String ownerId, String projectId, long createdAt) {
             this.sessionId = sessionId;
             this.ownerId = ownerId;
             this.projectId = projectId;
+            this.createdAt = createdAt;
+            this.updatedAt = createdAt;
         }
     }
 
@@ -154,6 +169,24 @@ public final class AiAgentOrchestrator {
         return t;
     });
     private final ConcurrentHashMap<String, AgentSession> mSessions = new ConcurrentHashMap<>();
+    private volatile int mDefaultMaxStepsPerTurn = DEFAULT_MAX_STEPS_PER_TURN;
+    private volatile int mDefaultMaxTokensPerTurn = DEFAULT_MAX_TOKENS_PER_TURN;
+
+    public void setDefaultMaxStepsPerTurn(int maxSteps) {
+        this.mDefaultMaxStepsPerTurn = Math.max(1, Math.min(30, maxSteps));
+    }
+
+    public int getDefaultMaxStepsPerTurn() {
+        return mDefaultMaxStepsPerTurn;
+    }
+
+    public void setDefaultMaxTokensPerTurn(int maxTokens) {
+        this.mDefaultMaxTokensPerTurn = maxTokens <= 0 ? 0 : Math.max(2000, Math.min(500_000, maxTokens));
+    }
+
+    public int getDefaultMaxTokensPerTurn() {
+        return mDefaultMaxTokensPerTurn;
+    }
 
     public AiAgentOrchestrator(@Nullable Context context,
                                @NonNull ApkBuilderDatabaseHelper db,
@@ -215,6 +248,46 @@ public final class AiAgentOrchestrator {
     }
 
     @NonNull
+    public JSONObject listSessions(@NonNull String ownerId, @Nullable String projectId, int limit) {
+        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
+        JSONObject out = new JSONObject();
+        try {
+            List<JSONObject> rows = mDb.listAgentSessions(cleanOwner, projectId, limit);
+            out.put("ok", true).put("sessions", new JSONArray(rows));
+        } catch (Exception e) {
+            try { out.put("ok", false).put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    @NonNull
+    public JSONObject deleteSession(@NonNull String ownerId, @NonNull String sessionId) {
+        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
+        String cleanId = sessionId.trim();
+        AgentSession live = mSessions.remove(cleanId);
+        if (live != null && cleanOwner.equals(live.ownerId)) {
+            cancelSessionInternal(live);
+        }
+        boolean removed = mDb.deleteAgentSession(cleanId, cleanOwner);
+        JSONObject out = new JSONObject();
+        try { out.put("ok", true).put("deleted", removed || live != null).put("session_id", cleanId); } catch (Exception ignored) {}
+        return out;
+    }
+
+    @NonNull
+    public JSONObject listAuditLogs(@NonNull String ownerId, @Nullable String sessionId, int limit) {
+        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
+        JSONObject out = new JSONObject();
+        try {
+            List<JSONObject> logs = mDb.listAgentAuditLogs(cleanOwner, sessionId, limit);
+            out.put("ok", true).put("entries", new JSONArray(logs));
+        } catch (Exception e) {
+            try { out.put("ok", false).put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    @NonNull
     public JSONObject resetSession(@NonNull String ownerId, @Nullable String oldSessionId,
                                    @Nullable String projectId) {
         String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
@@ -222,12 +295,15 @@ public final class AiAgentOrchestrator {
             AgentSession old = mSessions.get(oldSessionId.trim());
             if (old != null && cleanOwner.equals(old.ownerId)) {
                 cancelSessionInternal(old);
-                mSessions.remove(old.sessionId);
+                persistSession(old);
             }
         }
         String newId = "aisess_" + UUID.randomUUID().toString().substring(0, 12);
-        AgentSession fresh = new AgentSession(newId, cleanOwner, projectId != null ? projectId.trim() : "");
+        AgentSession fresh = new AgentSession(newId, cleanOwner, projectId != null ? projectId.trim() : "", System.currentTimeMillis());
+        fresh.maxStepsPerTurn = mDefaultMaxStepsPerTurn;
+        fresh.maxTokensPerTurn = mDefaultMaxTokensPerTurn;
         mSessions.put(newId, fresh);
+        persistSession(fresh);
         return serializeSession(fresh);
     }
 
@@ -240,26 +316,36 @@ public final class AiAgentOrchestrator {
         String buildLog = body.optString("build_log", "").trim();
         String modelOverride = body.optString("model_id", "").trim();
         boolean autoApprove = body.optBoolean("auto_approve", true);
+        int reqMaxSteps = body.has("max_steps") ? Math.max(1, Math.min(30, body.optInt("max_steps", mDefaultMaxStepsPerTurn))) : mDefaultMaxStepsPerTurn;
+        int reqMaxTokens = body.has("max_tokens")
+            ? (body.optInt("max_tokens", mDefaultMaxTokensPerTurn) <= 0 ? 0 : Math.max(2000, Math.min(500_000, body.optInt("max_tokens", mDefaultMaxTokensPerTurn))))
+            : mDefaultMaxTokensPerTurn;
         JSONArray attachedFiles = body.optJSONArray("attached_files");
+        List<String> requestedSkills = jsonArrayToStringList(body.optJSONArray("skills"));
 
         if (message.isEmpty() && buildLog.isEmpty()) {
             throw new IllegalArgumentException("Enter a message or attach a build error for the AI agent.");
         }
 
+        String displayPrompt = message.isEmpty() ? "Diagnose and fix this build error automatically." : message;
         AgentSession session = resolveOrCreateSession(cleanOwner, sessionId, projectId);
         synchronized (session) {
             if ("RUNNING".equals(session.status) || "AWAITING_APPROVAL".equals(session.status)) {
                 throw new IllegalStateException("AI agent is already executing a turn. Wait or tap Stop first.");
             }
             if (!projectId.isEmpty()) session.projectId = projectId;
+            if ("New AI Session".equals(session.title) && !displayPrompt.isEmpty()) {
+                session.title = truncate(displayPrompt.replace('\n', ' ').trim(), 48);
+            }
             session.autoApprove = autoApprove;
+            session.maxStepsPerTurn = reqMaxSteps;
+            session.maxTokensPerTurn = reqMaxTokens;
             session.cancelFlag.set(false);
             session.pendingApproval = null;
             session.status = "RUNNING";
             session.statusMessage = "Thinking...";
         }
 
-        String displayPrompt = message.isEmpty() ? "Diagnose and fix this build error automatically." : message;
         JSONObject userItem = new JSONObject()
             .put("id", "msg_" + UUID.randomUUID().toString().substring(0, 8))
             .put("type", "user")
@@ -268,11 +354,12 @@ public final class AiAgentOrchestrator {
             .put("attached_files", attachedFiles != null ? attachedFiles : new JSONArray())
             .put("timestamp", System.currentTimeMillis());
         session.timeline.add(userItem);
+        persistSession(session);
         emitEvent(session, "user_message", userItem);
 
         final String finalProjectId = session.projectId;
         final String finalPrompt = displayPrompt;
-        mExecutor.submit(() -> executeAgentTurn(session, finalProjectId, finalPrompt, buildLog, attachedFiles, modelOverride));
+        mExecutor.submit(() -> executeAgentTurn(session, finalProjectId, finalPrompt, buildLog, attachedFiles, modelOverride, requestedSkills));
 
         return serializeSession(session);
     }
@@ -289,23 +376,34 @@ public final class AiAgentOrchestrator {
         String buildLog = body.optString("build_log", "").trim();
         String modelOverride = body.optString("model_id", "").trim();
         boolean autoApprove = body.optBoolean("auto_approve", true);
+        int reqMaxSteps = body.has("max_steps") ? Math.max(1, Math.min(30, body.optInt("max_steps", mDefaultMaxStepsPerTurn))) : mDefaultMaxStepsPerTurn;
+        int reqMaxTokens = body.has("max_tokens")
+            ? (body.optInt("max_tokens", mDefaultMaxTokensPerTurn) <= 0 ? 0 : Math.max(10, Math.min(500_000, body.optInt("max_tokens", mDefaultMaxTokensPerTurn))))
+            : mDefaultMaxTokensPerTurn;
         JSONArray attachedFiles = body.optJSONArray("attached_files");
+        List<String> requestedSkills = jsonArrayToStringList(body.optJSONArray("skills"));
 
+        String displayPrompt = message.isEmpty() ? "Diagnose and fix this build error automatically." : message;
         AgentSession session = resolveOrCreateSession(cleanOwner, sessionId, projectId);
         if (!projectId.isEmpty()) session.projectId = projectId;
+        if ("New AI Session".equals(session.title) && !displayPrompt.isEmpty()) {
+            session.title = truncate(displayPrompt.replace('\n', ' ').trim(), 48);
+        }
         session.autoApprove = autoApprove;
+        session.maxStepsPerTurn = reqMaxSteps;
+        session.maxTokensPerTurn = reqMaxTokens;
         session.cancelFlag.set(false);
         session.status = "RUNNING";
 
-        String displayPrompt = message.isEmpty() ? "Diagnose and fix this build error automatically." : message;
         JSONObject userItem = new JSONObject()
             .put("id", "msg_" + UUID.randomUUID().toString().substring(0, 8))
             .put("type", "user")
             .put("text", displayPrompt)
             .put("timestamp", System.currentTimeMillis());
         session.timeline.add(userItem);
+        persistSession(session);
 
-        executeAgentTurn(session, session.projectId, displayPrompt, buildLog, attachedFiles, modelOverride);
+        executeAgentTurn(session, session.projectId, displayPrompt, buildLog, attachedFiles, modelOverride, requestedSkills);
         return serializeSession(session);
     }
 
@@ -346,10 +444,16 @@ public final class AiAgentOrchestrator {
                                              @NonNull String batchId) throws Exception {
         String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
         AgentSession s = mSessions.get(sessionId);
+        if (s == null) {
+            s = hydrateSessionFromDb(sessionId, cleanOwner);
+        }
         if (s == null || !cleanOwner.equals(s.ownerId)) {
             throw new IllegalArgumentException("AI session not found: " + sessionId);
         }
         TurnCheckpoint cp = s.checkpoints.get(batchId);
+        if (cp == null) {
+            cp = loadPersistedCheckpoint(batchId, sessionId, cleanOwner);
+        }
         if (cp == null) {
             throw new IllegalArgumentException("Rollback checkpoint not found: " + batchId);
         }
@@ -380,6 +484,7 @@ public final class AiAgentOrchestrator {
             restored.put(e.getKey());
         }
         s.checkpoints.remove(batchId);
+        mDb.deleteAgentCheckpoint(batchId, cleanOwner);
 
         JSONObject note = new JSONObject()
             .put("id", "sys_" + UUID.randomUUID().toString().substring(0, 8))
@@ -387,6 +492,7 @@ public final class AiAgentOrchestrator {
             .put("text", "↩ Rolled back " + restored.length() + " file(s) from checkpoint " + batchId + ".")
             .put("timestamp", System.currentTimeMillis());
         s.timeline.add(note);
+        persistSession(s);
         emitEvent(s, "system_note", note);
 
         return new JSONObject()
@@ -404,7 +510,8 @@ public final class AiAgentOrchestrator {
                                   @NonNull String userPrompt,
                                   @NonNull String buildLog,
                                   @Nullable JSONArray attachedFiles,
-                                  @NonNull String modelOverride) {
+                                  @NonNull String modelOverride,
+                                  @Nullable List<String> requestedSkills) {
         String batchId = "turn_" + UUID.randomUUID().toString().substring(0, 10);
         TurnCheckpoint checkpoint = new TurnCheckpoint(batchId, projectId);
         int filesMutatedCount = 0;
@@ -423,25 +530,35 @@ public final class AiAgentOrchestrator {
             File projectDir = project != null ? new File(project.optString("source_location", "")) : null;
             if (projectDir != null && !projectDir.isDirectory()) projectDir = null;
 
-            String systemPrompt = buildClaudeCodeSystemPrompt(project, projectDir);
+            List<AiAndroidSkillRegistry.SkillPack> activeSkillPacks = AiAndroidSkillRegistry.selectRelevantSkills(
+                project, projectDir, userPrompt, buildLog, requestedSkills);
+            List<String> activeSkillIds = new ArrayList<>();
+            for (AiAndroidSkillRegistry.SkillPack sp : activeSkillPacks) activeSkillIds.add(sp.id);
+            session.activeSkills = activeSkillIds;
+
+            String systemPrompt = buildClaudeCodeSystemPrompt(project, projectDir, activeSkillPacks);
             String initialTurnMsg = buildInitialTurnPayload(userPrompt, buildLog, projectDir, attachedFiles);
             appendLlmHistory(session, "user", initialTurnMsg);
 
             String lastProvider = "";
             String lastModel = "";
             String finalAnswer = "";
+            int maxSteps = Math.max(1, session.maxStepsPerTurn);
+            int maxTokens = session.maxTokensPerTurn;
+            long turnTokensUsed = 0L;
 
-            for (int step = 1; step <= MAX_AGENT_STEPS_PER_TURN; step++) {
+            for (int step = 1; step <= maxSteps; step++) {
                 if (session.cancelFlag.get()) {
                     finalAnswer = "Stopped by user after step " + (step - 1) + ".";
                     break;
                 }
 
                 session.status = "RUNNING";
-                session.statusMessage = "Step " + step + "/" + MAX_AGENT_STEPS_PER_TURN + " — reasoning...";
+                session.statusMessage = "Step " + step + "/" + maxSteps + " — reasoning...";
                 emitEvent(session, "thinking", new JSONObject()
                     .put("step", step)
-                    .put("max_steps", MAX_AGENT_STEPS_PER_TURN)
+                    .put("max_steps", maxSteps)
+                    .put("active_skills", AiAndroidSkillRegistry.toSkillIdsJson(activeSkillPacks))
                     .put("message", session.statusMessage));
 
                 List<JSONObject> historyCopy;
@@ -454,6 +571,13 @@ public final class AiAgentOrchestrator {
                 String rawText = llmResp.optString("text", "").trim();
                 lastProvider = llmResp.optString("provider_name", llmResp.optString("provider", ""));
                 lastModel = llmResp.optString("model_id", "");
+
+                long stepInTok = Math.max(0L, llmResp.optLong("input_tokens", 0L));
+                long stepOutTok = Math.max(0L, llmResp.optLong("output_tokens", 0L));
+                session.totalSteps++;
+                session.totalInputTokens += stepInTok;
+                session.totalOutputTokens += stepOutTok;
+                turnTokensUsed += (stepInTok + stepOutTok);
 
                 appendLlmHistory(session, "assistant", rawText);
 
@@ -523,6 +647,7 @@ public final class AiAgentOrchestrator {
                         if (session.cancelFlag.get() || !waited || !pa.approved) {
                             toolCard.put("status", "REJECTED");
                             toolCard.put("output", session.cancelFlag.get() ? "Cancelled by user." : "User rejected tool execution.");
+                            recordToolAudit(session, step, toolName, summaryLabel, "REJECTED", false, null, 0L, toolCard.optString("output", ""));
                             emitEvent(session, "tool_result", toolCard);
                             toolFeedback.append("\n[").append(toolName).append("] REJECTED BY USER. Ask the user or choose another approach.\n");
                             continue;
@@ -532,15 +657,23 @@ public final class AiAgentOrchestrator {
                         session.status = "RUNNING";
                     }
 
+                    long toolStartMs = System.currentTimeMillis();
                     JSONObject execResult = executeSingleTool(session, projectDir, checkpoint, toolName, args);
+                    long toolDurationMs = Math.max(0L, System.currentTimeMillis() - toolStartMs);
                     boolean ok = execResult.optBoolean("ok", false);
-                    if (ok && execResult.optBoolean("mutated", false)) {
+                    boolean mutated = ok && execResult.optBoolean("mutated", false);
+                    if (mutated) {
                         filesMutatedCount++;
                     }
+                    session.totalToolCalls++;
                     toolCard.put("status", ok ? "DONE" : "ERROR");
                     toolCard.put("output", execResult.optString("output", ""));
                     toolCard.put("diff", execResult.optString("diff", ""));
-                    if (execResult.has("exit_code")) toolCard.put("exit_code", execResult.optInt("exit_code"));
+                    toolCard.put("duration_ms", toolDurationMs);
+                    Integer exitCodeObj = execResult.has("exit_code") ? execResult.optInt("exit_code") : null;
+                    if (exitCodeObj != null) toolCard.put("exit_code", exitCodeObj.intValue());
+                    recordToolAudit(session, step, toolName, summaryLabel, ok ? "DONE" : "ERROR",
+                        mutated, exitCodeObj, toolDurationMs, execResult.optString("output", ""));
                     emitEvent(session, "tool_result", toolCard);
 
                     toolFeedback.append("\n--- TOOL RESULT: ").append(toolName)
@@ -549,16 +682,27 @@ public final class AiAgentOrchestrator {
                         .append("\n");
                 }
 
-                // If the model ALSO included a final_response AND we're on the last step, still feed results if steps remain
-                if (step == MAX_AGENT_STEPS_PER_TURN) {
+                // Enforce configurable Turn Token Budget cleanly
+                if (maxTokens > 0 && turnTokensUsed >= maxTokens) {
                     finalAnswer = !finalResponse.isEmpty()
                         ? finalResponse
-                        : ("Completed " + MAX_AGENT_STEPS_PER_TURN + " agent steps"
-                            + (filesMutatedCount > 0 ? (" and updated " + filesMutatedCount + " file(s)") : "")
+                        : ("Paused: turn token budget reached (" + turnTokensUsed + " / " + maxTokens + " tokens after step " + step + ")"
+                            + (filesMutatedCount > 0 ? ("; updated " + filesMutatedCount + " file(s)") : "")
+                            + ". Send a follow-up message or raise the budget in Settings to continue.");
+                    break;
+                }
+
+                // Enforce configurable Turn Step Budget cleanly
+                if (step >= maxSteps) {
+                    finalAnswer = !finalResponse.isEmpty()
+                        ? finalResponse
+                        : ("Paused: turn step budget reached (" + maxSteps + " / " + maxSteps + " steps)"
+                            + (filesMutatedCount > 0 ? ("; updated " + filesMutatedCount + " file(s)") : "")
                             + ". Send a follow-up message if you want me to continue.");
                     break;
                 }
 
+                persistSession(session);
                 appendLlmHistory(session, "user", toolFeedback.toString()
                     + "\nContinue toward completing the user's request. If everything is done and verified, respond with JSON containing \"final_response\" and an empty \"tool_calls\": [].");
             }
@@ -566,6 +710,7 @@ public final class AiAgentOrchestrator {
             String savedBatchId = "";
             if (!checkpoint.originals.isEmpty()) {
                 session.checkpoints.put(batchId, checkpoint);
+                persistCheckpoint(session, checkpoint);
                 savedBatchId = batchId;
             }
 
@@ -588,6 +733,7 @@ public final class AiAgentOrchestrator {
             session.pendingApproval = null;
             session.status = "IDLE";
             session.statusMessage = "Ready";
+            persistSession(session);
             try {
                 emitEvent(session, "run_done", new JSONObject().put("status", "IDLE"));
             } catch (Exception ignored) {
@@ -906,8 +1052,7 @@ public final class AiAgentOrchestrator {
                         return res.put("ok", false).put("output", "Blocked dangerous command inside PRoot: " + safetyViolation);
                     }
                     String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
-                    String script = "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
-                        + " --shared-tmp -- sh -lc " + ProotDesktopPreset.shQuote(command);
+                    String script = ProotDistroManager.buildExecCommandScript(safeAlias, command);
                     File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
                     ShellResult sr = mShellRunner.run(cwd, script, timeoutSec, session.cancelFlag, session.activeProcess);
                     ProotDistroManager pm = resolveProotManager();
@@ -1079,7 +1224,9 @@ public final class AiAgentOrchestrator {
     // =========================================================================
 
     @NonNull
-    private static String buildClaudeCodeSystemPrompt(@Nullable JSONObject project, @Nullable File projectDir) {
+    private static String buildClaudeCodeSystemPrompt(@Nullable JSONObject project,
+                                                      @Nullable File projectDir,
+                                                      @Nullable List<AiAndroidSkillRegistry.SkillPack> activeSkills) {
         String projInfo = project != null
             ? ("Active Project: " + project.optString("name")
                 + " | Package: " + project.optString("package_name")
@@ -1095,6 +1242,7 @@ public final class AiAgentOrchestrator {
             + "3. SURGICAL EDITS — prefer edit_file with verbatim search/replace blocks over full rewrites for existing files.\n"
             + "4. VERIFY FIXES — after fixing a build or code bug, run run_gradle_verify (e.g. :app:processDebugResources or :app:compileDebugJavaWithJavac) when appropriate so you confirm the fix actually compiles.\n"
             + "5. NEVER touch private release keystores or print secret tokens.\n\n"
+            + AiAndroidSkillRegistry.renderSkillPromptSection(activeSkills)
             + "AVAILABLE TOOLS (call one or more per step):\n"
             + "- list_files: {\"dir\": \"relative/dir/or/empty\"}\n"
             + "- search_code: {\"query\": \"symbolOrText\"}\n"
@@ -1401,6 +1549,17 @@ public final class AiAgentOrchestrator {
     }
 
     @NonNull
+    private static List<String> jsonArrayToStringList(@Nullable JSONArray arr) {
+        if (arr == null || arr.length() == 0) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            String v = arr.optString(i, "").trim();
+            if (!v.isEmpty()) out.add(v);
+        }
+        return out;
+    }
+
+    @NonNull
     private static String listJsonKeys(@NonNull JSONObject obj) {
         List<String> keys = new ArrayList<>();
         Iterator<String> it = obj.keys();
@@ -1415,24 +1574,193 @@ public final class AiAgentOrchestrator {
     @NonNull
     private AgentSession resolveOrCreateSession(@NonNull String ownerId, @Nullable String sessionId,
                                                 @Nullable String projectId) {
+        String cleanProj = projectId != null ? projectId.trim() : "";
         if (sessionId != null && !sessionId.trim().isEmpty()) {
-            AgentSession existing = mSessions.get(sessionId.trim());
+            String sid = sessionId.trim();
+            AgentSession existing = mSessions.get(sid);
             if (existing != null && ownerId.equals(existing.ownerId)) {
-                if (projectId != null && !projectId.trim().isEmpty()) existing.projectId = projectId.trim();
+                if (!cleanProj.isEmpty()) existing.projectId = cleanProj;
                 return existing;
             }
-        }
-        // Reuse latest session for this owner + project if one exists
-        String cleanProj = projectId != null ? projectId.trim() : "";
-        for (AgentSession s : mSessions.values()) {
-            if (ownerId.equals(s.ownerId) && (cleanProj.isEmpty() || cleanProj.equals(s.projectId))) {
-                return s;
+            AgentSession hydrated = hydrateSessionFromDb(sid, ownerId);
+            if (hydrated != null) {
+                if (!cleanProj.isEmpty()) hydrated.projectId = cleanProj;
+                return hydrated;
             }
         }
+        // Reuse latest in-memory session for this owner + project
+        AgentSession latestMem = null;
+        for (AgentSession s : mSessions.values()) {
+            if (ownerId.equals(s.ownerId) && (cleanProj.isEmpty() || cleanProj.equals(s.projectId))) {
+                if (latestMem == null || s.updatedAt > latestMem.updatedAt) latestMem = s;
+            }
+        }
+        if (latestMem != null) return latestMem;
+
+        // Hydrate latest persisted session from SQLite (survives app restarts!)
+        JSONObject persisted = mDb.getLatestAgentSessionForProject(ownerId, cleanProj);
+        if (persisted != null) {
+            AgentSession hydrated = hydrateSessionFromRecord(persisted);
+            if (hydrated != null) return hydrated;
+        }
+
         String newId = "aisess_" + UUID.randomUUID().toString().substring(0, 12);
-        AgentSession created = new AgentSession(newId, ownerId, cleanProj);
+        AgentSession created = new AgentSession(newId, ownerId, cleanProj, System.currentTimeMillis());
+        created.maxStepsPerTurn = mDefaultMaxStepsPerTurn;
+        created.maxTokensPerTurn = mDefaultMaxTokensPerTurn;
         mSessions.put(newId, created);
+        persistSession(created);
         return created;
+    }
+
+    @Nullable
+    private AgentSession hydrateSessionFromDb(@NonNull String sessionId, @NonNull String ownerId) {
+        JSONObject row = mDb.getAgentSession(sessionId, ownerId);
+        return row != null ? hydrateSessionFromRecord(row) : null;
+    }
+
+    @Nullable
+    private AgentSession hydrateSessionFromRecord(@NonNull JSONObject row) {
+        String sid = row.optString("session_id", "").trim();
+        String owner = row.optString("owner_id", "").trim();
+        if (sid.isEmpty() || owner.isEmpty()) return null;
+        AgentSession existing = mSessions.get(sid);
+        if (existing != null) return existing;
+
+        long createdAt = row.optLong("created_at", System.currentTimeMillis());
+        AgentSession s = new AgentSession(sid, owner, row.optString("project_id", ""), createdAt);
+        s.title = row.optString("title", "New AI Session");
+        s.autoApprove = row.optBoolean("auto_approve", true);
+        s.totalSteps = row.optInt("total_steps", 0);
+        s.totalToolCalls = row.optInt("total_tool_calls", 0);
+        s.totalInputTokens = row.optLong("total_input_tokens", 0L);
+        s.totalOutputTokens = row.optLong("total_output_tokens", 0L);
+        s.maxStepsPerTurn = row.optInt("max_steps_per_turn", mDefaultMaxStepsPerTurn);
+        s.maxTokensPerTurn = row.optInt("max_tokens_per_turn", mDefaultMaxTokensPerTurn);
+        s.updatedAt = row.optLong("updated_at", createdAt);
+        // Any in-flight turn interrupted by process death cleanly recovers to IDLE on restart
+        s.status = "IDLE";
+        s.statusMessage = "Ready";
+
+        try {
+            JSONArray tl = new JSONArray(row.optString("timeline_json", "[]"));
+            for (int i = 0; i < tl.length(); i++) {
+                JSONObject item = tl.optJSONObject(i);
+                if (item != null) s.timeline.add(item);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            JSONArray hist = new JSONArray(row.optString("llm_history_json", "[]"));
+            for (int i = 0; i < hist.length(); i++) {
+                JSONObject item = hist.optJSONObject(i);
+                if (item != null) s.llmHistory.add(item);
+            }
+        } catch (Exception ignored) {
+        }
+        mSessions.put(sid, s);
+        return s;
+    }
+
+    private void persistSession(@NonNull AgentSession s) {
+        try {
+            s.updatedAt = System.currentTimeMillis();
+            JSONArray tl = new JSONArray();
+            synchronized (s.timeline) {
+                int start = Math.max(0, s.timeline.size() - MAX_PERSISTED_TIMELINE_ITEMS);
+                for (int i = start; i < s.timeline.size(); i++) {
+                    tl.put(s.timeline.get(i));
+                }
+            }
+            JSONArray hist = new JSONArray();
+            synchronized (s.llmHistory) {
+                int start = Math.max(0, s.llmHistory.size() - MAX_LLM_HISTORY_TURNS);
+                for (int i = start; i < s.llmHistory.size(); i++) {
+                    hist.put(s.llmHistory.get(i));
+                }
+            }
+            JSONObject rec = new JSONObject()
+                .put("session_id", s.sessionId)
+                .put("owner_id", s.ownerId)
+                .put("project_id", s.projectId != null ? s.projectId : "")
+                .put("title", s.title != null ? s.title : "New AI Session")
+                .put("status", s.status)
+                .put("auto_approve", s.autoApprove)
+                .put("timeline_json", tl.toString())
+                .put("llm_history_json", hist.toString())
+                .put("total_steps", s.totalSteps)
+                .put("total_tool_calls", s.totalToolCalls)
+                .put("total_input_tokens", s.totalInputTokens)
+                .put("total_output_tokens", s.totalOutputTokens)
+                .put("max_steps_per_turn", s.maxStepsPerTurn)
+                .put("max_tokens_per_turn", s.maxTokensPerTurn)
+                .put("created_at", s.createdAt)
+                .put("updated_at", s.updatedAt);
+            mDb.upsertAgentSession(rec);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void recordToolAudit(@NonNull AgentSession s, int step, @NonNull String toolName,
+                                 @NonNull String summary, @NonNull String status, boolean mutated,
+                                 @Nullable Integer exitCode, long durationMs, @NonNull String output) {
+        try {
+            JSONObject entry = new JSONObject()
+                .put("id", "aud_" + UUID.randomUUID().toString().substring(0, 10))
+                .put("session_id", s.sessionId)
+                .put("owner_id", s.ownerId)
+                .put("project_id", s.projectId != null ? s.projectId : "")
+                .put("step", step)
+                .put("tool_name", toolName)
+                .put("args_summary", truncate(summary, 220))
+                .put("status", status)
+                .put("mutated", mutated)
+                .put("duration_ms", durationMs)
+                .put("output_snippet", truncate(output, 600))
+                .put("created_at", System.currentTimeMillis());
+            if (exitCode != null) entry.put("exit_code", exitCode.intValue());
+            mDb.insertAgentAuditEntry(entry);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void persistCheckpoint(@NonNull AgentSession s, @NonNull TurnCheckpoint cp) {
+        try {
+            JSONObject map = new JSONObject();
+            for (Map.Entry<String, byte[]> e : cp.originals.entrySet()) {
+                byte[] bytes = e.getValue();
+                if (bytes == null) {
+                    map.put(e.getKey(), JSONObject.NULL);
+                } else {
+                    map.put(e.getKey(), Base64.encodeToString(bytes, Base64.NO_WRAP));
+                }
+            }
+            mDb.upsertAgentCheckpoint(cp.batchId, s.sessionId, s.ownerId, cp.projectId, map.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Nullable
+    private TurnCheckpoint loadPersistedCheckpoint(@NonNull String batchId, @NonNull String sessionId,
+                                                   @NonNull String ownerId) {
+        try {
+            JSONObject rec = mDb.getAgentCheckpoint(batchId, sessionId, ownerId);
+            if (rec == null) return null;
+            TurnCheckpoint cp = new TurnCheckpoint(batchId, rec.optString("project_id", ""));
+            JSONObject map = new JSONObject(rec.optString("originals_json", "{}"));
+            Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                String relPath = keys.next();
+                if (map.isNull(relPath)) {
+                    cp.originals.put(relPath, null);
+                } else {
+                    cp.originals.put(relPath, Base64.decode(map.optString(relPath, ""), Base64.DEFAULT));
+                }
+            }
+            return cp;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void cancelSessionInternal(@NonNull AgentSession s) {
@@ -1474,6 +1802,7 @@ public final class AiAgentOrchestrator {
                 .put("mutated_files", mutatedFiles)
                 .put("provider_name", providerName)
                 .put("model_id", modelId)
+                .put("active_skills", new JSONArray(s.activeSkills))
                 .put("timestamp", System.currentTimeMillis());
             s.timeline.add(item);
             emitEvent(s, "assistant_message", item);
@@ -1497,9 +1826,18 @@ public final class AiAgentOrchestrator {
             out.put("session_id", s.sessionId);
             out.put("owner_id", s.ownerId);
             out.put("project_id", s.projectId);
+            out.put("title", s.title);
             out.put("status", s.status);
             out.put("status_message", s.statusMessage);
             out.put("auto_approve", s.autoApprove);
+            out.put("total_steps", s.totalSteps);
+            out.put("total_tool_calls", s.totalToolCalls);
+            out.put("total_input_tokens", s.totalInputTokens);
+            out.put("total_output_tokens", s.totalOutputTokens);
+            out.put("max_steps_per_turn", s.maxStepsPerTurn);
+            out.put("max_tokens_per_turn", s.maxTokensPerTurn);
+            out.put("active_skills", new JSONArray(s.activeSkills));
+            out.put("updated_at", s.updatedAt);
             out.put("timeline", tl);
             PendingApproval pa = s.pendingApproval;
             if (pa != null) {

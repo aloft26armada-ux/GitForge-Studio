@@ -318,6 +318,8 @@ public final class ProotDistroManager {
             out.put("preferred_desktop", st.optString("preferred_desktop", ProotDesktopPreset.DE_XFCE));
             out.put("preferred_gpu", st.optString("preferred_gpu", ProotDesktopPreset.GPU_SOFTWARE));
             out.put("backups_dir", mBackupsDir.getAbsolutePath());
+            out.put("workspace_host_dir", new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ProotDesktopPreset.HOST_PROJECTS_REL_HOME).getAbsolutePath());
+            out.put("workspace_guest_mount", ProotDesktopPreset.GUEST_WORKSPACE_MOUNT);
         } catch (Exception e) {
             try { out.put("ok", false).put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
         }
@@ -839,11 +841,19 @@ public final class ProotDistroManager {
     }
 
     @NonNull
+    public static String buildExecCommandScript(@NonNull String alias, @NonNull String command) {
+        String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+        return "mkdir -p \"$HOME/" + ProotDesktopPreset.HOST_PROJECTS_REL_HOME + "\" 2>/dev/null || true\n"
+            + "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
+            + " --shared-tmp --bind \"$HOME/" + ProotDesktopPreset.HOST_PROJECTS_REL_HOME + ":" + ProotDesktopPreset.GUEST_WORKSPACE_MOUNT + "\""
+            + " -- sh -lc " + ProotDesktopPreset.shQuote(command) + "\n";
+    }
+
+    @NonNull
     public JSONObject startExecCommandAsync(@NonNull String alias, @NonNull String command) {
         String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
         if (command.trim().isEmpty()) return errorJson("Command is empty");
-        String script = "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
-            + " --shared-tmp -- sh -lc " + ProotDesktopPreset.shQuote(command) + "\n";
+        String script = buildExecCommandScript(safeAlias, command);
         return startAsyncTask("Exec (" + safeAlias + ")", safeAlias, script, () -> recordDistroUsed(safeAlias));
     }
 

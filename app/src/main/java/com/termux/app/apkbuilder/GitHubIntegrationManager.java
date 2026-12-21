@@ -2117,6 +2117,30 @@ public final class GitHubIntegrationManager {
     }
 
     @NonNull
+    String getDecryptedTokenForLocalGit(@NonNull String ownerId) {
+        try {
+            return loadDecryptedToken(normalizeOwnerId(ownerId));
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    @NonNull
+    String resolveConfiguredRemoteHttpsUrl(@NonNull String ownerId) {
+        try {
+            JSONObject cfg = mDb.getGithubConfigRaw(normalizeOwnerId(ownerId));
+            if (cfg == null) return "";
+            String ro = cfg.optString("repo_owner", "").trim();
+            String rn = cfg.optString("repo_name", "").trim();
+            if (!ro.isEmpty() && !rn.isEmpty()) {
+                return "https://github.com/" + ro + "/" + rn + ".git";
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    @NonNull
     private String loadDecryptedToken(@NonNull String ownerId) throws Exception {
         JSONObject raw = mDb.getGithubConfigRaw(ownerId);
         if (raw == null) return "";

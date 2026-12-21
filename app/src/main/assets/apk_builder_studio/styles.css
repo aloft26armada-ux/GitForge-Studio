@@ -1709,3 +1709,300 @@ html[data-theme="light"] .www-head strong { color: #be123c; }
   overflow-y: auto;
   font-size: 11px;
 }
+
+/* Persistent AI Session Audit Drawer */
+.ai-audit-drawer {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Atomic Crash-to-Fix Recovery Loop */
+.crash-recovery-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.09);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+.crash-frame-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 8px; border-radius: 8px; font-size: 11px;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  color: var(--accent); cursor: pointer;
+}
+.crash-frame-chip:hover {
+  border-color: var(--neon);
+  box-shadow: 0 0 8px var(--neon-glow-soft);
+}
+
+/* ============================================================================
+ * Step 4 (fix80): Mobile Code Editor — Tabs, Offline Syntax Highlight & Symbol Bar
+ * ============================================================================ */
+.ide-tab-bar {
+  display: flex; align-items: center; gap: 4px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  padding: 5px 0 2px;
+  border-top: 1px solid var(--border-soft);
+  scrollbar-width: none;
+}
+.ide-tab-bar::-webkit-scrollbar { display: none; }
+.ide-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border-radius: 7px;
+  background: var(--bg); border: 1px solid var(--border-soft);
+  color: var(--muted); font-size: 11.5px; white-space: nowrap;
+  cursor: pointer; flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.ide-tab.active {
+  background: rgba(0, 240, 255, 0.12);
+  border-color: var(--neon);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 8px var(--neon-glow-soft);
+}
+.ide-tab-dirty {
+  color: var(--amber); font-weight: 900; font-size: 13px; line-height: 1;
+}
+.ide-tab-close {
+  border: none; background: transparent; color: var(--muted);
+  font-size: 12px; line-height: 1; padding: 0 2px; cursor: pointer;
+  border-radius: 4px;
+}
+.ide-tab-close:hover { color: var(--red); background: rgba(239, 68, 68, 0.14); }
+
+.ide-search-flag {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--border-soft); background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; color: var(--muted); cursor: pointer; user-select: none;
+}
+.ide-search-flag input { margin: 0; accent-color: var(--neon); }
+
+.ide-editor-stack {
+  position: relative;
+  flex: 0 0 auto;
+}
+.code-highlight-layer {
+  position: absolute; top: 0; left: 0;
+  margin: 0; padding: 12px 120px 180px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--ide-font-size, 13px);
+  line-height: var(--ide-line-height, 20.15px);
+  white-space: pre; word-wrap: normal; overflow-wrap: normal;
+  tab-size: 4; -moz-tab-size: 4;
+  color: var(--text);
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.code-textarea.syntax-on {
+  position: relative; z-index: 1;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--neon);
+}
+.code-textarea.syntax-on::selection {
+  background: rgba(0, 240, 255, 0.28);
+  -webkit-text-fill-color: transparent;
+}
+.tok-kw   { color: #c792ea; font-weight: 600; }
+.tok-type { color: #ffcb6b; }
+.tok-str  { color: #a5e844; }
+.tok-num  { color: #f78c6c; }
+.tok-cmt  { color: #7f8c9b; font-style: italic; }
+.tok-ann  { color: #82aaff; }
+.tok-tag  { color: #f07178; }
+.tok-attr { color: #c792ea; }
+.tok-fn   { color: #80cbc4; }
+body.theme-light .tok-kw   { color: #7c3aed; }
+body.theme-light .tok-type { color: #b45309; }
+body.theme-light .tok-str  { color: #15803d; }
+body.theme-light .tok-num  { color: #c2410c; }
+body.theme-light .tok-cmt  { color: #64748b; }
+body.theme-light .tok-ann  { color: #1d4ed8; }
+body.theme-light .tok-tag  { color: #be123c; }
+body.theme-light .tok-attr { color: #6d28d9; }
+body.theme-light .tok-fn   { color: #0f766e; }
+
+.ide-symbol-bar {
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 8px;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--line-color);
+  box-shadow: 0 -1px 8px -2px var(--line-glow);
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  flex-shrink: 0;
+  z-index: 6;
+}
+.ide-symbol-bar::-webkit-scrollbar { display: none; }
+.ide-sym-btn {
+  flex-shrink: 0;
+  min-width: 32px; height: 30px; padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; user-select: none; -webkit-user-select: none;
+}
+.ide-sym-btn:active {
+  background: rgba(0, 240, 255, 0.16);
+  border-color: var(--neon);
+}
+.ide-sym-act {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.ide-sym-btn:disabled { opacity: 0.4; cursor: default; }
+.ide-sym-sep {
+  width: 1px; height: 20px; background: var(--border-soft); flex-shrink: 0; margin: 0 2px;
+}
+
+/* Step 5 (fix81): Full Two-Way Git Workflow & Pre-Commit Visual Diff */
+.git-twoway-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.git-changed-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 170px; overflow-y: auto;
+}
+.git-changed-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border-soft);
+  font-size: 11.5px;
+}
+.git-diff-box {
+  padding: 10px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--neon);
+  box-shadow: 0 0 10px var(--neon-glow-soft);
+}
+.git-diff-content {
+  max-height: 260px; overflow: auto;
+  font-size: 11px; line-height: 1.48;
+  white-space: pre;
+}
+.diff-ln { padding: 0 6px; min-width: max-content; }
+.diff-add { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.diff-del { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+.diff-hunk { background: rgba(0, 240, 255, 0.12); color: var(--accent); font-weight: 700; }
+.diff-meta { color: var(--muted); }
+body.theme-light .diff-add { background: rgba(22, 163, 74, 0.14); color: #166534; }
+body.theme-light .diff-del { background: rgba(220, 38, 38, 0.14); color: #991b1b; }
+
+/* Step 6 (fix82): Modular Android Skill Packs Strip */
+.ai-skills-bar {
+  display: flex; align-items: center; gap: 5px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.ai-skills-bar::-webkit-scrollbar { display: none; }
+.ai-float-skills-bar {
+  padding: 4px 10px 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ai-skill-chip {
+  flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px; border-radius: 999px;
+  background: var(--bg-elevated); border: 1px solid var(--border-soft);
+  color: var(--muted); font-size: 11px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.ai-skill-chip.active {
+  background: rgba(0, 240, 255, 0.14);
+  border-color: var(--neon);
+  color: var(--accent);
+  box-shadow: 0 0 8px var(--neon-glow-soft);
+}
+
+/* Step 7 (fix83): Live Preview DevTools — Device Presets, View Inspector & Logcat Filter */
+.lp-device-frame.preset-tall { width: min(300px, calc(100vw - 40px)); }
+.lp-device-frame.preset-tall .lp-android-viewport { aspect-ratio: 9 / 20; }
+.lp-device-frame.preset-foldable { width: min(410px, calc(100vw - 36px)); border-radius: 16px; }
+.lp-device-frame.preset-foldable .lp-android-viewport { aspect-ratio: 580 / 680; }
+.lp-device-frame.landscape.preset-tall .lp-android-viewport { aspect-ratio: 20 / 9; }
+.lp-device-frame.landscape.preset-foldable .lp-android-viewport { aspect-ratio: 680 / 580; }
+
+.lp-inspector-details {
+  padding: 8px 10px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border);
+  font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+}
+.lp-inspector-tree {
+  max-height: 190px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.lp-tree-node {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 8px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border-soft);
+  font-size: 11px; cursor: pointer;
+}
+.lp-tree-node:hover, .lp-tree-node.selected {
+  border-color: var(--neon);
+  background: rgba(0, 240, 255, 0.1);
+}
+.lp-log-chip.active {
+  background: rgba(0, 240, 255, 0.14);
+  border-color: var(--neon);
+  color: var(--accent);
+}
+.lp-node-inspected {
+  outline: 2px solid var(--neon) !important;
+  background: rgba(0, 240, 255, 0.14) !important;
+}
+
+/* Step 8 (fix84): APK Size Breakdown & 16 KB ELF Page-Alignment Analyzer */
+.apk-qa-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.apk-size-bar {
+  display: flex; height: 10px; width: 100%;
+  border-radius: 999px; overflow: hidden;
+  background: var(--surface-2);
+  margin: 8px 0;
+}
+.apk-seg-dex { background: #38bdf8; }
+.apk-seg-native_libs { background: #c084fc; }
+.apk-seg-resources { background: #34d399; }
+.apk-seg-assets { background: #fbbf24; }
+.apk-seg-other { background: #94a3b8; }
+.apk-size-legend {
+  display: flex; flex-wrap: wrap; gap: 6px 10px;
+  font-size: 11px;
+}
+.apk-legend-item {
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.apk-legend-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+}
+.apk-qa-list {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 8px; max-height: 180px; overflow-y: auto;
+}
+.apk-qa-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 8px; border-radius: 7px;
+  background: var(--bg-elevated); border: 1px solid var(--border-soft);
+  font-size: 11px;
+}

@@ -23,6 +23,9 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -81,6 +84,10 @@ public final class ProjectManagerAndScaffolder {
     public JSONArray getTemplatesCatalog() {
         JSONArray arr = new JSONArray();
         try {
+            arr.put(makeTemplate("agp9_compose_m3", "AGP 9.0 Compose + Material 3", "jetpack_compose", "kotlin", "compose",
+                "Modern AGP 9.0 + Gradle 9.0 app with built-in Kotlin, lazy androidComponents API, Compose BOM & edge-to-edge Material 3.", "9.0.0", "9.0.0", 36));
+            arr.put(makeTemplate("agp9_kotlin_xml", "AGP 9.0 Kotlin XML (Built-In Kotlin)", "native_android", "kotlin", "xml",
+                "AGP 9.0 + Gradle 9.0 built-in Kotlin template with ViewBinding, configuration-cache safety, and Visual Builder XML sync.", "9.0.0", "9.0.0", 36));
             arr.put(makeTemplate("kotlin_xml", "Kotlin Material App (XML)", "native_android", "kotlin", "xml",
                 "Standard Android Kotlin app with Material 3 components and full Visual Builder sync."));
             arr.put(makeTemplate("kotlin_compose", "Jetpack Compose Modern App", "jetpack_compose", "kotlin", "compose",
@@ -100,6 +107,12 @@ public final class ProjectManagerAndScaffolder {
 
     @NonNull
     private static JSONObject makeTemplate(String id, String title, String framework, String language, String ui, String desc) throws Exception {
+        return makeTemplate(id, title, framework, language, ui, desc, "8.6.1", "8.7", 35);
+    }
+
+    @NonNull
+    private static JSONObject makeTemplate(String id, String title, String framework, String language, String ui,
+                                           String desc, String agpVersion, String gradleVersion, int compileSdk) throws Exception {
         JSONObject o = new JSONObject();
         o.put("id", id);
         o.put("title", title);
@@ -107,6 +120,9 @@ public final class ProjectManagerAndScaffolder {
         o.put("language", language);
         o.put("ui_framework", ui);
         o.put("description", desc);
+        o.put("agp_version", agpVersion);
+        o.put("gradle_version", gradleVersion);
+        o.put("compile_sdk", compileSdk);
         return o;
     }
 
@@ -123,7 +139,10 @@ public final class ProjectManagerAndScaffolder {
         String lang = (language != null && !language.trim().isEmpty()) ? language.trim().toLowerCase(Locale.US) : "kotlin";
         String ui = (uiFramework != null && !uiFramework.trim().isEmpty()) ? uiFramework.trim().toLowerCase(Locale.US) : "xml";
         String tpl = (templateId != null && !templateId.trim().isEmpty()) ? templateId.trim() : ("compose".equals(ui) ? "kotlin_compose" : "kotlin_xml");
-        String framework = "compose".equals(ui) || "kotlin_compose".equals(tpl) ? "jetpack_compose" : "native_android";
+        boolean isAgp9Template = tpl.startsWith("agp9_")
+            || (configOverrides != null && configOverrides.optString("agp_version", "").startsWith("9."));
+        String framework = "compose".equals(ui) || "kotlin_compose".equals(tpl) || "agp9_compose_m3".equals(tpl)
+            ? "jetpack_compose" : "native_android";
 
         String projectId = "proj_" + UUID.randomUUID().toString().substring(0, 10);
         File projectDir = new File(mProjectsRoot, projectId + "_" + slug);
@@ -131,10 +150,16 @@ public final class ProjectManagerAndScaffolder {
             throw new IOException("Could not create project directory: " + projectDir.getAbsolutePath());
         }
 
-        String gradleVer = configOverrides != null ? configOverrides.optString("gradle_version", "8.7") : "8.7";
-        String agpVer = configOverrides != null ? configOverrides.optString("agp_version", "8.6.1") : "8.6.1";
-        int compileSdk = configOverrides != null ? configOverrides.optInt("compile_sdk", 35) : 35;
-        int targetSdk = configOverrides != null ? configOverrides.optInt("target_sdk", 35) : 35;
+        String defaultGradle = isAgp9Template ? "9.0.0" : "8.7";
+        String defaultAgp = isAgp9Template ? "9.0.0" : "8.6.1";
+        int defaultSdk = isAgp9Template ? 36 : 35;
+
+        String gradleVer = configOverrides != null && !configOverrides.optString("gradle_version", "").trim().isEmpty()
+            ? configOverrides.optString("gradle_version", defaultGradle).trim() : defaultGradle;
+        String agpVer = configOverrides != null && !configOverrides.optString("agp_version", "").trim().isEmpty()
+            ? configOverrides.optString("agp_version", defaultAgp).trim() : defaultAgp;
+        int compileSdk = configOverrides != null ? configOverrides.optInt("compile_sdk", defaultSdk) : defaultSdk;
+        int targetSdk = configOverrides != null ? configOverrides.optInt("target_sdk", defaultSdk) : defaultSdk;
         int minSdk = configOverrides != null ? configOverrides.optInt("min_sdk", 24) : 24;
         String buildTools = configOverrides != null ? configOverrides.optString("build_tools", compileSdk + ".0.0") : (compileSdk + ".0.0");
         String javaVer = configOverrides != null ? configOverrides.optString("java_version", "17") : "17";
@@ -233,7 +258,10 @@ public final class ProjectManagerAndScaffolder {
         String buildTools = cfg.optString("build_tools", compileSdk + ".0.0");
         String javaVer = cfg.optString("java_version", "17");
         boolean isKotlin = "kotlin".equalsIgnoreCase(lang);
-        boolean isCompose = "compose".equalsIgnoreCase(ui) || "kotlin_compose".equalsIgnoreCase(templateId);
+        boolean isCompose = "compose".equalsIgnoreCase(ui)
+            || "kotlin_compose".equalsIgnoreCase(templateId)
+            || "agp9_compose_m3".equalsIgnoreCase(templateId);
+        boolean isAgp9 = agpVer.startsWith("9.") || templateId.startsWith("agp9_");
 
         writeText(new File(dir, "settings.gradle"),
             "pluginManagement {\n" +
@@ -270,11 +298,13 @@ public final class ProjectManagerAndScaffolder {
             "org.gradle.parallel=true\n" +
             "org.gradle.caching=true\n" +
             "org.gradle.vfs.watch=true\n" +
+            "org.gradle.configuration-cache=true\n" +
             "kotlin.incremental=true\n" +
             "kotlin.caching.enabled=true\n" +
             "android.useAndroidX=true\n" +
             "android.nonTransitiveRClass=true\n" +
-            "android.nonFinalResIds=true\n");
+            "android.nonFinalResIds=true\n" +
+            (isAgp9 ? "android.builtInKotlin=true\n" : ""));
 
         writeText(new File(dir, "gradle/wrapper/gradle-wrapper.properties"),
             "distributionBase=GRADLE_USER_HOME\n" +
@@ -283,15 +313,26 @@ public final class ProjectManagerAndScaffolder {
             "zipStoreBase=GRADLE_USER_HOME\n" +
             "zipStorePath=wrapper/dists\n");
 
-        writeText(new File(dir, "build.gradle"),
-            "plugins {\n" +
-            "    id 'com.android.application' version '" + agpVer + "' apply false\n" +
-            (isKotlin ? "    id 'org.jetbrains.kotlin.android' version '2.0.21' apply false\n" : "") +
-            "}\n");
+        StringBuilder rootGradle = new StringBuilder();
+        rootGradle.append("plugins {\n");
+        rootGradle.append("    id 'com.android.application' version '").append(agpVer).append("' apply false\n");
+        if (isKotlin && !isAgp9) {
+            rootGradle.append("    id 'org.jetbrains.kotlin.android' version '2.0.21' apply false\n");
+        }
+        if (isCompose && isAgp9) {
+            rootGradle.append("    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20' apply false\n");
+        }
+        rootGradle.append("}\n");
+        writeText(new File(dir, "build.gradle"), rootGradle.toString());
 
         StringBuilder appGradle = new StringBuilder();
         appGradle.append("plugins {\n    id 'com.android.application'\n");
-        if (isKotlin) appGradle.append("    id 'org.jetbrains.kotlin.android'\n");
+        if (isKotlin && !isAgp9) {
+            appGradle.append("    id 'org.jetbrains.kotlin.android'\n");
+        }
+        if (isCompose && isAgp9) {
+            appGradle.append("    id 'org.jetbrains.kotlin.plugin.compose'\n");
+        }
         appGradle.append("}\n\nandroid {\n");
         appGradle.append("    namespace '").append(pkg).append("'\n");
         appGradle.append("    compileSdk ").append(compileSdk).append("\n");
@@ -308,20 +349,34 @@ public final class ProjectManagerAndScaffolder {
         appGradle.append("        sourceCompatibility JavaVersion.VERSION_").append(javaVer).append("\n");
         appGradle.append("        targetCompatibility JavaVersion.VERSION_").append(javaVer).append("\n");
         appGradle.append("    }\n");
-        if (isKotlin) {
+        if (isKotlin && !isAgp9) {
             appGradle.append("    kotlinOptions {\n        jvmTarget = '").append(javaVer).append("'\n    }\n");
         }
-        if (isCompose) {
-            appGradle.append("    buildFeatures {\n        compose true\n    }\n");
+        if (isCompose || isAgp9) {
+            appGradle.append("    buildFeatures {\n");
+            if (isCompose) appGradle.append("        compose true\n");
+            if (isAgp9 && !isCompose) appGradle.append("        viewBinding true\n");
+            appGradle.append("    }\n");
         }
-        appGradle.append("}\n\ndependencies {\n");
-        appGradle.append("    implementation 'androidx.core:core-ktx:1.13.1'\n");
+        appGradle.append("}\n");
+        if (isAgp9) {
+            appGradle.append("\n// Lazy AGP 9.0 Variant API (Configuration-Cache & Project-Isolation safe)\n");
+            appGradle.append("androidComponents {\n");
+            appGradle.append("    onVariants(selector().all()) { variant ->\n");
+            appGradle.append("        // Configure per-variant outputs lazily here without reading project.ext at execution time\n");
+            appGradle.append("    }\n");
+            appGradle.append("}\n");
+        }
+        appGradle.append("\ndependencies {\n");
+        appGradle.append("    implementation 'androidx.core:core-ktx:1.15.0'\n");
         appGradle.append("    implementation 'androidx.appcompat:appcompat:1.7.0'\n");
         appGradle.append("    implementation 'com.google.android.material:material:1.12.0'\n");
         if (isCompose) {
-            appGradle.append("    implementation 'androidx.activity:activity-compose:1.9.3'\n");
-            appGradle.append("    implementation 'androidx.compose.ui:ui:1.7.5'\n");
-            appGradle.append("    implementation 'androidx.compose.material3:material3:1.3.1'\n");
+            appGradle.append("    implementation platform('androidx.compose:compose-bom:2025.05.00')\n");
+            appGradle.append("    implementation 'androidx.activity:activity-compose:1.10.1'\n");
+            appGradle.append("    implementation 'androidx.compose.ui:ui'\n");
+            appGradle.append("    implementation 'androidx.compose.ui:ui-tooling-preview'\n");
+            appGradle.append("    implementation 'androidx.compose.material3:material3'\n");
         }
         appGradle.append("}\n");
         writeText(new File(dir, "app/build.gradle"), appGradle.toString());
@@ -352,6 +407,90 @@ public final class ProjectManagerAndScaffolder {
 
         JSONObject visualSchema = createDefaultVisualSchema(appName, templateId);
         saveVisualSchemaAndGenerate(dir, pkg, lang, visualSchema, true);
+        if (isCompose && isKotlin) {
+            String pkgPath = pkg.replace('.', '/');
+            File mainKt = new File(dir, "app/src/main/java/" + pkgPath + "/MainActivity.kt");
+            writeText(mainKt, buildComposeMainActivityKt(pkg, appName));
+        }
+    }
+
+    @NonNull
+    private static String buildComposeMainActivityKt(@NonNull String pkg, @NonNull String appName) {
+        String safeTitle = appName.replace("\"", "\\\"");
+        return "package " + pkg + "\n\n"
+            + "import android.os.Bundle\n"
+            + "import androidx.activity.ComponentActivity\n"
+            + "import androidx.activity.compose.setContent\n"
+            + "import androidx.activity.enableEdgeToEdge\n"
+            + "import androidx.compose.foundation.layout.Arrangement\n"
+            + "import androidx.compose.foundation.layout.Column\n"
+            + "import androidx.compose.foundation.layout.fillMaxSize\n"
+            + "import androidx.compose.foundation.layout.fillMaxWidth\n"
+            + "import androidx.compose.foundation.layout.padding\n"
+            + "import androidx.compose.material3.Button\n"
+            + "import androidx.compose.material3.Card\n"
+            + "import androidx.compose.material3.ExperimentalMaterial3Api\n"
+            + "import androidx.compose.material3.MaterialTheme\n"
+            + "import androidx.compose.material3.Scaffold\n"
+            + "import androidx.compose.material3.Text\n"
+            + "import androidx.compose.material3.TopAppBar\n"
+            + "import androidx.compose.runtime.Composable\n"
+            + "import androidx.compose.runtime.getValue\n"
+            + "import androidx.compose.runtime.mutableIntStateOf\n"
+            + "import androidx.compose.runtime.saveable.rememberSaveable\n"
+            + "import androidx.compose.runtime.setValue\n"
+            + "import androidx.compose.ui.Modifier\n"
+            + "import androidx.compose.ui.unit.dp\n\n"
+            + "class MainActivity : ComponentActivity() {\n"
+            + "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+            + "        super.onCreate(savedInstanceState)\n"
+            + "        enableEdgeToEdge()\n"
+            + "        setContent {\n"
+            + "            MaterialTheme {\n"
+            + "                MainScreen(title = \"" + safeTitle + "\")\n"
+            + "            }\n"
+            + "        }\n"
+            + "    }\n"
+            + "}\n\n"
+            + "@OptIn(ExperimentalMaterial3Api::class)\n"
+            + "@Composable\n"
+            + "fun MainScreen(title: String) {\n"
+            + "    var count by rememberSaveable { mutableIntStateOf(0) }\n"
+            + "    Scaffold(\n"
+            + "        topBar = { TopAppBar(title = { Text(title) }) }\n"
+            + "    ) { innerPadding ->\n"
+            + "        Column(\n"
+            + "            modifier = Modifier\n"
+            + "                .fillMaxSize()\n"
+            + "                .padding(innerPadding)\n"
+            + "                .padding(16.dp),\n"
+            + "            verticalArrangement = Arrangement.spacedBy(12.dp)\n"
+            + "        ) {\n"
+            + "            Card(modifier = Modifier.fillMaxWidth()) {\n"
+            + "                Column(\n"
+            + "                    modifier = Modifier.padding(16.dp),\n"
+            + "                    verticalArrangement = Arrangement.spacedBy(8.dp)\n"
+            + "                ) {\n"
+            + "                    Text(text = title, style = MaterialTheme.typography.headlineSmall)\n"
+            + "                    Text(\n"
+            + "                        text = \"Built with GitForge Studio · AGP 9.0 + Material 3 Compose\",\n"
+            + "                        style = MaterialTheme.typography.bodyMedium\n"
+            + "                    )\n"
+            + "                    Text(\n"
+            + "                        text = \"Tap count: $count\",\n"
+            + "                        style = MaterialTheme.typography.titleMedium\n"
+            + "                    )\n"
+            + "                }\n"
+            + "            }\n"
+            + "            Button(\n"
+            + "                onClick = { count++ },\n"
+            + "                modifier = Modifier.fillMaxWidth()\n"
+            + "            ) {\n"
+            + "                Text(\"Increment Counter\")\n"
+            + "            }\n"
+            + "        }\n"
+            + "    }\n"
+            + "}\n";
     }
 
     @NonNull
@@ -854,20 +993,44 @@ public final class ProjectManagerAndScaffolder {
     }
 
     @NonNull
+    @NonNull
     public JSONArray searchInProject(@NonNull File projectDir, @NonNull String query, @Nullable String replacement) throws IOException {
+        return searchInProject(projectDir, query, replacement, true, false);
+    }
+
+    @NonNull
+    public JSONArray searchInProject(@NonNull File projectDir, @NonNull String query,
+                                     @Nullable String replacement, boolean caseSensitive,
+                                     boolean useRegex) throws IOException {
         JSONArray hits = new JSONArray();
         if (query.isEmpty()) return hits;
+
+        int flags = caseSensitive ? 0 : (Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        Pattern pat;
+        try {
+            pat = Pattern.compile(useRegex ? query : Pattern.quote(query), flags);
+        } catch (PatternSyntaxException pse) {
+            throw new IllegalArgumentException("Invalid search regex: " + pse.getDescription());
+        }
+
+        String literalRep = replacement != null ? Matcher.quoteReplacement(replacement) : null;
         for (JSONObject f : listProjectFiles(projectDir)) {
-            if (!"file".equals(f.optString("type")) || hits.length() >= 100) continue;
+            if (!"file".equals(f.optString("type")) || hits.length() >= 150) continue;
             String rel = f.optString("path");
             File target = resolveSafeProjectFile(projectDir, rel);
             if (target.length() > 512 * 1024) continue;
             String content = BuildRequirementDetector.readFileQuietly(target);
-            if (!content.contains(query)) continue;
-            if (replacement != null) writeText(target, content.replace(query, replacement));
-            String[] lines = content.split("\n");
-            for (int i = 0; i < lines.length && hits.length() < 100; i++) {
-                if (lines[i].contains(query)) {
+            Matcher fullMatcher = pat.matcher(content);
+            if (!fullMatcher.find()) continue;
+            if (replacement != null) {
+                String updated = useRegex
+                    ? pat.matcher(content).replaceAll(replacement)
+                    : pat.matcher(content).replaceAll(literalRep);
+                writeText(target, updated);
+            }
+            String[] lines = content.split("\n", -1);
+            for (int i = 0; i < lines.length && hits.length() < 150; i++) {
+                if (pat.matcher(lines[i]).find()) {
                     try {
                         JSONObject h = new JSONObject();
                         h.put("path", rel);
