@@ -705,6 +705,30 @@ public final class ApkBuildOrchestrator {
             if (!artifactMeta.optBoolean("verified_structure", false)) {
                 throw new IOException("Artifact verification failed: missing AndroidManifest.xml inside " + finalArtifact.getName());
             }
+
+            // Guarantee Debug APKs are always aligned & v1/v2/v3 signed (prevents "package appears to be invalid")
+            if ("debug".equals(buildType) && "apk".equals(outputFormat) && !artifactMeta.optBoolean("is_signed", false)) {
+                sink.log("SIGN", "Debug APK appears unsigned — auto-aligning & signing with v1/v2/v3 debug certificate...");
+                File autoSigned = new File(outDir, finalArtifact.getName().replace(".apk", "-signed.apk"));
+                try {
+                    if (TurboBuildAccelerator.alignAndSignDebugApk(finalArtifact, autoSigned, projectDir, sink)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        finalArtifact.delete();
+                        if (autoSigned.renameTo(finalArtifact)) {
+                            artifactMeta = mSigningAndAnalyzer.analyzeArtifact(finalArtifact, outputFormat);
+                            sink.log("SIGN", "Auto-signed & verified Debug APK cleanly.");
+                        } else {
+                            finalArtifact = autoSigned;
+                            artifactMeta = mSigningAndAnalyzer.analyzeArtifact(finalArtifact, outputFormat);
+                        }
+                    }
+                } catch (Exception signEx) {
+                    sink.log("SIGN", "Auto debug-sign warning: " + signEx.getMessage());
+                }
+            }
+            if (artifactMeta.optBoolean("is_test_only", false)) {
+                sink.log("WARN", "WARNING: Built APK contains android:testOnly=\"true\" (likely hardcoded in project AndroidManifest.xml). Android Package Installer will reject testOnly APKs.");
+            }
             String formattedTs = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(buildCompletedMs));
             artifactMeta.put("build_timestamp", formattedTs);
             artifactMeta.put("build_timestamp_ms", buildCompletedMs);
@@ -855,8 +879,14 @@ public final class ApkBuildOrchestrator {
         String javaHome = BuildRequirementDetector.resolveJavaHome(javaVer);
         String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
 
+        File androidUserHome = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".android");
+        if (!androidUserHome.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            androidUserHome.mkdirs();
+        }
         env.put("PREFIX", prefix);
         env.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
+        env.put("ANDROID_USER_HOME", androidUserHome.getAbsolutePath());
         env.put("TMPDIR", TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH);
         env.put("APKBUILDER_CACHE_DIR", cacheRoot.getAbsolutePath());
         env.put("ANDROID_HOME", sdkRoot.getAbsolutePath());
@@ -1915,12 +1945,18 @@ public final class ApkBuildOrchestrator {
         }
 
         @Nullable
-        private static File findNewestArtifact(@NonNull File dir, @NonNull String ext, long minLastModifiedMs) {
+        public static File findNewestArtifact(@NonNull File dir, @NonNull String ext, long minLastModifiedMs) {
             if (!dir.isDirectory()) return null;
             List<File> matches = new ArrayList<>();
             collectMatching(dir, ext, minLastModifiedMs, matches);
             if (matches.isEmpty()) return null;
-            Collections.sort(matches, Comparator.comparingLong(File::lastModified).reversed());
+            // Always prefer signed non-test APKs over -unsigned.apk even if timestamps match
+            matches.sort((a, b) -> {
+                boolean aUnsigned = a.getName().toLowerCase(Locale.US).contains("-unsigned");
+                boolean bUnsigned = b.getName().toLowerCase(Locale.US).contains("-unsigned");
+                if (aUnsigned != bUnsigned) return aUnsigned ? 1 : -1;
+                return Long.compare(b.lastModified(), a.lastModified());
+            });
             return matches.get(0);
         }
 
@@ -1928,8 +1964,14 @@ public final class ApkBuildOrchestrator {
             File[] kids = dir.listFiles();
             if (kids == null) return;
             for (File k : kids) {
-                if (k.isDirectory()) collectMatching(k, ext, minMs, out);
-                else if (k.getName().endsWith(ext) && k.lastModified() >= minMs && k.length() > 0) out.add(k);
+                if (k.isDirectory()) {
+                    collectMatching(k, ext, minMs, out);
+                } else {
+                    String low = k.getName().toLowerCase(Locale.US);
+                    if (low.endsWith(ext) && !low.contains("androidtest") && k.lastModified() >= minMs && k.length() > 0) {
+                        out.add(k);
+                    }
+                }
             }
         }
     }

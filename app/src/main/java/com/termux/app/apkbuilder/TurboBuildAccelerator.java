@@ -207,13 +207,14 @@ public final class TurboBuildAccelerator {
             args.add("--offline");
         }
 
-        // Debug-only device ABI/API injection (never restricts Release APKs or AABs)
-        if (cfg.debugDeviceFilter && "debug".equalsIgnoreCase(buildType) && "apk".equalsIgnoreCase(outputFormat)) {
-            if (deviceAbi != null && !deviceAbi.trim().isEmpty()) {
+        // Debug-only ABI filter & explicit non-testOnly guarantee:
+        // NEVER pass -Pandroid.injected.build.api because AGP marks IDE API-injected builds
+        // as android:testOnly="true", which Android's Package Installer rejects with
+        // "App not installed as package appears to be invalid".
+        if ("debug".equalsIgnoreCase(buildType) && "apk".equalsIgnoreCase(outputFormat)) {
+            args.add("-Pandroid.injected.testOnly=false");
+            if (cfg.debugDeviceFilter && deviceAbi != null && !deviceAbi.trim().isEmpty()) {
                 args.add("-Pandroid.injected.build.abi=" + deviceAbi.trim());
-            }
-            if (deviceApi >= 24) {
-                args.add("-Pandroid.injected.build.api=" + deviceApi);
             }
         }
 
@@ -772,12 +773,19 @@ public final class TurboBuildAccelerator {
         return crc.getValue();
     }
 
-    private static boolean alignAndSignDebugApk(@NonNull File unsignedApk, @NonNull File signedOutApk,
-                                                @NonNull File projectDir,
-                                                @NonNull ApkBuildOrchestrator.LogSink logSink) throws Exception {
+    public static boolean alignAndSignDebugApk(@NonNull File unsignedApk, @NonNull File signedOutApk,
+                                               @NonNull File projectDir,
+                                               @NonNull ApkBuildOrchestrator.LogSink logSink) throws Exception {
         String apksigner = resolveTool("apksigner");
-        if (apksigner == null) return false;
+        if (apksigner == null) {
+            logSink.log("SIGN", "apksigner not found in Termux or SDK build-tools.");
+            return false;
+        }
         String zipalign = resolveTool("zipalign");
+        if (zipalign == null) {
+            logSink.log("SIGN", "zipalign not found — skipping unaligned hot-sign (Android 11+ requires 4-byte aligned resources.arsc).");
+            return false;
+        }
 
         // Resolve matching debug keystore:
         // 1. Project's own app/testkey_untrusted.jks (preserves Termux/GitForge in-place upgrade signature!)
@@ -816,23 +824,33 @@ public final class TurboBuildAccelerator {
             }
         }
 
-        File toSign = unsignedApk;
-        File alignedTmp = null;
-        if (zipalign != null) {
-            alignedTmp = new File(unsignedApk.getParentFile(), "aligned_" + unsignedApk.getName());
-            ProcessBuilder zpb = new ProcessBuilder(zipalign, "-f", "-p", "4",
+        File alignedTmp = new File(unsignedApk.getParentFile(), "aligned_" + unsignedApk.getName());
+        File toSign;
+        try {
+            // Try 16 KB page alignment (-P 16) first for Android 15+, falling back cleanly to standard -p 4
+            ProcessBuilder zpb = new ProcessBuilder(zipalign, "-f", "-p", "-P", "16", "4",
                 unsignedApk.getAbsolutePath(), alignedTmp.getAbsolutePath());
             zpb.redirectErrorStream(true);
             Process zp = zpb.start();
             int zrc = zp.waitFor();
-            if (zrc == 0 && alignedTmp.isFile() && alignedTmp.length() > 0) {
-                toSign = alignedTmp;
+            if (zrc != 0 || !alignedTmp.isFile() || alignedTmp.length() == 0) {
+                ProcessBuilder zpb2 = new ProcessBuilder(zipalign, "-f", "-p", "4",
+                    unsignedApk.getAbsolutePath(), alignedTmp.getAbsolutePath());
+                zpb2.redirectErrorStream(true);
+                Process zp2 = zpb2.start();
+                zrc = zp2.waitFor();
             }
-        }
+            if (zrc != 0 || !alignedTmp.isFile() || alignedTmp.length() == 0) {
+                logSink.log("SIGN", "zipalign failed (exit " + zrc + "); refusing to emit unaligned APK.");
+                return false;
+            }
+            toSign = alignedTmp;
 
-        try {
             ProcessBuilder spb = new ProcessBuilder(
                 apksigner, "sign",
+                "--v1-signing-enabled", "true",
+                "--v2-signing-enabled", "true",
+                "--v3-signing-enabled", "true",
                 "--ks", ksFile.getAbsolutePath(),
                 "--ks-key-alias", ksAlias,
                 "--ks-pass", "env:GF_DBG_KS_PASS",
@@ -849,11 +867,26 @@ public final class TurboBuildAccelerator {
                 while ((l = br.readLine()) != null) out.append(l).append('\n');
             }
             int rc = sp.waitFor();
-            if (rc != 0) {
-                logSink.log("TURBO-HOT", "apksigner returned " + rc + ": " + out.toString().trim());
+            if (rc != 0 || !signedOutApk.isFile() || signedOutApk.length() == 0) {
+                logSink.log("SIGN", "apksigner sign returned " + rc + ": " + out.toString().trim());
                 return false;
             }
-            return signedOutApk.isFile() && signedOutApk.length() > 0;
+
+            // Verify cryptographic signature immediately so corrupt/invalid APKs never reach Android installer
+            ProcessBuilder vpb = new ProcessBuilder(apksigner, "verify", signedOutApk.getAbsolutePath());
+            vpb.redirectErrorStream(true);
+            Process vp = vpb.start();
+            StringBuilder vout = new StringBuilder();
+            try (BufferedReader vbr = new BufferedReader(new InputStreamReader(vp.getInputStream(), StandardCharsets.UTF_8))) {
+                String l;
+                while ((l = vbr.readLine()) != null) vout.append(l).append('\n');
+            }
+            int vrc = vp.waitFor();
+            if (vrc != 0) {
+                logSink.log("SIGN", "apksigner verify failed (" + vrc + "): " + vout.toString().trim());
+                return false;
+            }
+            return true;
         } finally {
             if (alignedTmp != null && alignedTmp.exists()) {
                 //noinspection ResultOfMethodCallIgnored

@@ -1326,10 +1326,21 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
                         Toast.makeText(ApkBuilderActivity.this, "APK file missing on disk", Toast.LENGTH_SHORT).show();
                         return;
                     }
+                    try {
+                        android.content.pm.PackageInfo pi = getPackageManager().getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+                        if (pi != null && pi.applicationInfo != null
+                                && (pi.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_TEST_ONLY) != 0) {
+                            Toast.makeText(ApkBuilderActivity.this,
+                                "Warning: APK has android:testOnly=\"true\" — rebuild cleanly to install via Package Installer.",
+                                Toast.LENGTH_LONG).show();
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     String authority = getPackageName() + ".apkbuilder.fileprovider";
                     Uri contentUri = FileProvider.getUriForFile(ApkBuilderActivity.this, authority, apkFile);
                     Intent installIntent = new Intent(Intent.ACTION_VIEW);
                     installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                    installIntent.setClipData(ClipData.newRawUri("apk", contentUri));
                     installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(installIntent);
                 } catch (Exception e) {

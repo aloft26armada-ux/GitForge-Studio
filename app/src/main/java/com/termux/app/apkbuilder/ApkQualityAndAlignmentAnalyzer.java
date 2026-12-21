@@ -117,6 +117,7 @@ public final class ApkQualityAndAlignmentAnalyzer {
             int aligned16KbCount = 0;
             int unaligned16KbCount = 0;
             int zipUnaligned16KbCount = 0;
+            boolean resourcesArscCompressed = false;
 
             try (ZipFile zf = new ZipFile(artifactFile)) {
                 Enumeration<? extends ZipEntry> en = zf.entries();
@@ -134,6 +135,9 @@ public final class ApkQualityAndAlignmentAnalyzer {
                     allEntries.add(new EntrySize(name, cat, compSize, rawSize));
 
                     if ("dex".equals(cat)) dexCount++;
+                    if ("resources.arsc".equalsIgnoreCase(name) && e.getMethod() != ZipEntry.STORED) {
+                        resourcesArscCompressed = true;
+                    }
 
                     if ("native_libs".equals(cat) && name.toLowerCase(Locale.US).endsWith(".so")) {
                         nativeLibCount++;
@@ -254,10 +258,26 @@ public final class ApkQualityAndAlignmentAnalyzer {
 
             boolean isDebuggable = false;
             boolean usesCleartext = false;
+            boolean isTestOnly = false;
             if (packageInfo != null && packageInfo.applicationInfo != null) {
                 int appFlags = packageInfo.applicationInfo.flags;
                 isDebuggable = (appFlags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
                 usesCleartext = (appFlags & ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC) != 0;
+                isTestOnly = (appFlags & ApplicationInfo.FLAG_TEST_ONLY) != 0;
+            }
+            if (isTestOnly) {
+                warnings.put(new JSONObject()
+                    .put("severity", "HIGH")
+                    .put("code", "TEST_ONLY_APK")
+                    .put("title", "APK has android:testOnly=\"true\" flag")
+                    .put("detail", "Android Package Installer rejects testOnly APKs as 'package appears to be invalid'. Remove android:testOnly or build with -Pandroid.injected.testOnly=false."));
+            }
+            if (resourcesArscCompressed) {
+                warnings.put(new JSONObject()
+                    .put("severity", "HIGH")
+                    .put("code", "RESOURCES_ARSC_COMPRESSED")
+                    .put("title", "resources.arsc is compressed (not STORED)")
+                    .put("detail", "Android 11+ (targetSdk 30+) requires uncompressed 4-byte aligned resources.arsc; compressed resources.arsc causes 'package appears to be invalid'."));
             }
             if (isDebuggable) {
                 warnings.put(new JSONObject()
@@ -287,6 +307,8 @@ public final class ApkQualityAndAlignmentAnalyzer {
                 .put("native_lib_count", nativeLibCount)
                 .put("is_debuggable", isDebuggable)
                 .put("uses_cleartext", usesCleartext)
+                .put("is_test_only", isTestOnly)
+                .put("resources_arsc_compressed", resourcesArscCompressed)
                 .put("page_16kb_status", page16Status)
                 .put("page_16kb_aligned_count", aligned16KbCount)
                 .put("page_16kb_unaligned_count", unaligned16KbCount)

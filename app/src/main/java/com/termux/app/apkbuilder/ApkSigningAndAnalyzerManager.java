@@ -1,6 +1,7 @@
 package com.termux.app.apkbuilder;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -20,6 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -821,27 +823,61 @@ public final class ApkSigningAndAnalyzerManager {
 
         File aligned = new File(unsignedArtifact.getParentFile(), unsignedArtifact.getName().replace(".apk", "-aligned.apk"));
         File signed = new File(unsignedArtifact.getParentFile(), unsignedArtifact.getName().replace(".apk", "-signed.apk"));
-        ProcessBuilder zpb = new ProcessBuilder(findToolBinary("zipalign"), "-f", "-p", "4",
-            unsignedArtifact.getAbsolutePath(), aligned.getAbsolutePath());
-        zpb.redirectErrorStream(true);
-        Process zp = zpb.start();
-        String zout = readProcessOutput(zp);
-        if (zp.waitFor() != 0 || !aligned.isFile()) throw new IOException("zipalign failed: " + zout);
+        String zipalignBin = findToolBinary("zipalign");
+        String apksignerBin = findToolBinary("apksigner");
+        try {
+            // Try 16 KB alignment first for Android 15+, falling back cleanly to -f -p 4
+            ProcessBuilder zpb16 = new ProcessBuilder(zipalignBin, "-f", "-p", "-P", "16", "4",
+                unsignedArtifact.getAbsolutePath(), aligned.getAbsolutePath());
+            zpb16.redirectErrorStream(true);
+            Process zp16 = zpb16.start();
+            String zout = readProcessOutput(zp16);
+            int zrc = zp16.waitFor();
+            if (zrc != 0 || !aligned.isFile() || aligned.length() == 0) {
+                ProcessBuilder zpb = new ProcessBuilder(zipalignBin, "-f", "-p", "4",
+                    unsignedArtifact.getAbsolutePath(), aligned.getAbsolutePath());
+                zpb.redirectErrorStream(true);
+                Process zp = zpb.start();
+                zout = readProcessOutput(zp);
+                zrc = zp.waitFor();
+            }
+            if (zrc != 0 || !aligned.isFile()) throw new IOException("zipalign failed: " + zout);
 
-        ProcessBuilder spb = new ProcessBuilder(
-            findToolBinary("apksigner"), "sign", "--ks", ksFile.getAbsolutePath(),
-            "--ks-key-alias", alias, "--ks-pass", "env:APKBUILDER_KS_PASS",
-            "--key-pass", "env:APKBUILDER_KEY_PASS", "--out", signed.getAbsolutePath(), aligned.getAbsolutePath()
-        );
-        spb.redirectErrorStream(true);
-        spb.environment().put("APKBUILDER_KS_PASS", storePass);
-        spb.environment().put("APKBUILDER_KEY_PASS", keyPass);
-        Process sp = spb.start();
-        String sout = readProcessOutput(sp);
-        if (sp.waitFor() != 0 || !signed.isFile()) {
-            throw new IOException("apksigner sign failed: " + redactSecrets(sout, storePass, keyPass));
+            ProcessBuilder spb = new ProcessBuilder(
+                apksignerBin, "sign",
+                "--v1-signing-enabled", "true",
+                "--v2-signing-enabled", "true",
+                "--v3-signing-enabled", "true",
+                "--ks", ksFile.getAbsolutePath(),
+                "--ks-key-alias", alias,
+                "--ks-pass", "env:APKBUILDER_KS_PASS",
+                "--key-pass", "env:APKBUILDER_KEY_PASS",
+                "--out", signed.getAbsolutePath(),
+                aligned.getAbsolutePath()
+            );
+            spb.redirectErrorStream(true);
+            spb.environment().put("APKBUILDER_KS_PASS", storePass);
+            spb.environment().put("APKBUILDER_KEY_PASS", keyPass);
+            Process sp = spb.start();
+            String sout = readProcessOutput(sp);
+            if (sp.waitFor() != 0 || !signed.isFile()) {
+                throw new IOException("apksigner sign failed: " + redactSecrets(sout, storePass, keyPass));
+            }
+
+            ProcessBuilder vpb = new ProcessBuilder(apksignerBin, "verify", signed.getAbsolutePath());
+            vpb.redirectErrorStream(true);
+            Process vp = vpb.start();
+            String vout = readProcessOutput(vp);
+            if (vp.waitFor() != 0) {
+                throw new IOException("apksigner verify failed on signed release APK: " + vout.trim());
+            }
+            return signed;
+        } finally {
+            if (aligned.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                aligned.delete();
+            }
         }
-        return signed;
     }
 
     @NonNull
@@ -877,6 +913,7 @@ public final class ApkSigningAndAnalyzerManager {
         int minSdk = 0;
         int targetSdk = 0;
         String certSha256 = "";
+        boolean isTestOnly = false;
         PackageInfo parsedPkgInfo = null;
 
         if ("apk".equalsIgnoreCase(artifactType)) {
@@ -897,6 +934,7 @@ public final class ApkSigningAndAnalyzerManager {
                         appName = lbl != null ? lbl.toString() : pkgName;
                         minSdk = pi.applicationInfo.minSdkVersion;
                         targetSdk = pi.applicationInfo.targetSdkVersion;
+                        isTestOnly = (pi.applicationInfo.flags & ApplicationInfo.FLAG_TEST_ONLY) != 0;
                     }
                     if (pi.requestedPermissions != null) {
                         for (String perm : pi.requestedPermissions) permsArr.put(perm);
@@ -925,10 +963,64 @@ public final class ApkSigningAndAnalyzerManager {
         meta.put("min_sdk", minSdk);
         meta.put("target_sdk", targetSdk);
         meta.put("requested_permissions", permsArr);
+        boolean hasSigBlock = "apk".equalsIgnoreCase(artifactType) && hasApkSignatureBlock(artifactFile);
         meta.put("signing_certificate_sha256", certSha256);
-        meta.put("is_signed", !certSha256.isEmpty());
+        meta.put("is_signed", !certSha256.isEmpty() || hasSigBlock);
+        meta.put("has_signature_block", hasSigBlock);
+        meta.put("is_test_only", isTestOnly);
+        meta.put("package_parse_valid", parsedPkgInfo != null);
         meta.put("quality_report", ApkQualityAndAlignmentAnalyzer.analyze(artifactFile, artifactType, parsedPkgInfo));
         return meta;
+    }
+
+    /**
+     * Checks for either an APK Signing Block (v2/v3 magic "APK Sig Block 42") or a v1 JAR
+     * signature entry (`META-INF/*.RSA|DSA|EC`) inside the APK file.
+     */
+    public static boolean hasApkSignatureBlock(@NonNull File apkFile) {
+        if (!apkFile.isFile() || apkFile.length() < 32L) return false;
+        // 1. Check APK Signature Scheme v2/v3 magic directly before Central Directory
+        try (RandomAccessFile raf = new RandomAccessFile(apkFile, "r")) {
+            long fileLen = raf.length();
+            int searchLen = (int) Math.min(fileLen, 65557L);
+            byte[] tail = new byte[searchLen];
+            raf.seek(fileLen - searchLen);
+            raf.readFully(tail);
+            int eocdPos = -1;
+            for (int i = searchLen - 22; i >= 0; i--) {
+                if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+                    eocdPos = i;
+                    break;
+                }
+            }
+            if (eocdPos >= 0) {
+                long cdOffset = ((tail[eocdPos + 16] & 0xffL))
+                    | ((tail[eocdPos + 17] & 0xffL) << 8)
+                    | ((tail[eocdPos + 18] & 0xffL) << 16)
+                    | ((tail[eocdPos + 19] & 0xffL) << 24);
+                if (cdOffset >= 24L && cdOffset <= fileLen) {
+                    byte[] magic = new byte[16];
+                    raf.seek(cdOffset - 16L);
+                    raf.readFully(magic);
+                    if ("APK Sig Block 42".equals(new String(magic, StandardCharsets.US_ASCII))) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        // 2. Fallback: check v1 JAR signature block file
+        try (ZipFile zf = new ZipFile(apkFile)) {
+            Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName().toUpperCase(Locale.US);
+                if (n.startsWith("META-INF/") && (n.endsWith(".RSA") || n.endsWith(".DSA") || n.endsWith(".EC"))) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     @NonNull
@@ -941,7 +1033,17 @@ public final class ApkSigningAndAnalyzerManager {
             new File(javaHome, "bin/" + toolName)
         };
         for (File f : candidates) {
-            if (f.isFile()) return f.getAbsolutePath();
+            if (f.isFile() && f.canExecute()) return f.getAbsolutePath();
+        }
+        // Also search cached Android SDK build-tools (newest version first)
+        File btRoot = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, "build-cache/android-sdk/build-tools");
+        File[] btVers = btRoot.isDirectory() ? btRoot.listFiles() : null;
+        if (btVers != null) {
+            Arrays.sort(btVers, (a, b) -> b.getName().compareTo(a.getName()));
+            for (File v : btVers) {
+                File cand = new File(v, toolName);
+                if (cand.isFile() && cand.canExecute()) return cand.getAbsolutePath();
+            }
         }
         return toolName;
     }

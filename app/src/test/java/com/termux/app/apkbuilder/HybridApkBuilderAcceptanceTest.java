@@ -2339,7 +2339,9 @@ public class HybridApkBuilderAcceptanceTest {
         assertTrue(dbgArgs.contains("--configuration-cache"));
         assertTrue(dbgArgs.contains("-Dorg.gradle.vfs.watch=true"));
         assertTrue(dbgArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
-        assertTrue(dbgArgs.contains("-Pandroid.injected.build.api=34"));
+        assertTrue(dbgArgs.contains("-Pandroid.injected.testOnly=false"));
+        assertFalse("Must NEVER pass -Pandroid.injected.build.api (triggers android:testOnly=true)",
+            dbgArgs.contains("-Pandroid.injected.build.api=34"));
         assertTrue(dbgArgs.contains("-Pandroid.aapt2FromMavenOverride=/usr/bin/aapt2"));
 
         // 2. Verify Release builds NEVER inject Debug device ABI/API filters
@@ -3127,5 +3129,62 @@ public class HybridApkBuilderAcceptanceTest {
             projZipOnly, manifest9, env2, null);
         assertTrue("Expected auto-extracted gradle-9.0.0/bin/gradle, got: " + cmd4,
             cmd4.get(cmd4.size() - 1).endsWith("gradle-9.0.0/bin/gradle"));
+    }
+
+    @Test
+    public void test54_fix89InstallableApkNoTestOnlyUnsignedFilteringAndResourcesArscCheck() throws Exception {
+        // 1. Debug Turbo Gradle args must include -Pandroid.injected.testOnly=false and NEVER -Pandroid.injected.build.api
+        TurboBuildAccelerator.TurboConfig cfg = TurboBuildAccelerator.TurboConfig.defaults();
+        List<String> dbgArgs = TurboBuildAccelerator.buildTurboGradleArgs(
+            java.util.Collections.singletonList("./gradlew"), ":app:assembleDebug", "debug", "apk",
+            false, null, cfg, "arm64-v8a", 35);
+        assertTrue(dbgArgs.contains("-Pandroid.injected.testOnly=false"));
+        for (String a : dbgArgs) {
+            assertFalse("IDE build.api property causes INSTALL_FAILED_TEST_ONLY: " + a,
+                a.startsWith("-Pandroid.injected.build.api"));
+        }
+
+        // 2. findNewestArtifact prefers signed APK over -unsigned.apk and skips -androidTest.apk
+        File outDir = new File(mTempRoot, "apk_pick_dir");
+        outDir.mkdirs();
+        File signedApk = createValidSyntheticApk(outDir, "app-debug.apk");
+        File unsignedApk = createValidSyntheticApk(outDir, "app-debug-unsigned.apk");
+        File testApk = createValidSyntheticApk(outDir, "app-debug-androidTest.apk");
+        unsignedApk.setLastModified(System.currentTimeMillis() + 5000L);
+        testApk.setLastModified(System.currentTimeMillis() + 10000L);
+        File picked = ApkBuildOrchestrator.RealTermuxGradleCompiler.findNewestArtifact(outDir, ".apk", 0L);
+        assertNotNull(picked);
+        assertEquals("Signed app-debug.apk must beat -unsigned.apk and -androidTest.apk",
+            signedApk.getName(), picked.getName());
+
+        // 3. Structural signature detection distinguishes unsigned vs signed APKs
+        assertFalse("Synthetic APK without signature block must report unsigned",
+            ApkSigningAndAnalyzerManager.hasApkSignatureBlock(unsignedApk));
+        File v1SignedApk = new File(mTempRoot, "v1_signed.apk");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(v1SignedApk))) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write("<manifest/>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("META-INF/CERT.RSA"));
+            zos.write(new byte[]{1, 2, 3, 4});
+            zos.closeEntry();
+        }
+        assertTrue(ApkSigningAndAnalyzerManager.hasApkSignatureBlock(v1SignedApk));
+
+        // 4. ApkQualityAndAlignmentAnalyzer flags compressed resources.arsc as HIGH warning
+        File badArscApk = new File(mTempRoot, "compressed_arsc.apk");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(badArscApk))) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write("<manifest/>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            ZipEntry deflatedArsc = new ZipEntry("resources.arsc");
+            deflatedArsc.setMethod(ZipEntry.DEFLATED);
+            zos.putNextEntry(deflatedArsc);
+            zos.write("compressed-arsc-content".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        JSONObject badQa = ApkQualityAndAlignmentAnalyzer.analyze(badArscApk, "apk", null);
+        assertTrue(badQa.getBoolean("resources_arsc_compressed"));
+        assertTrue(badQa.getJSONArray("warnings").toString().contains("RESOURCES_ARSC_COMPRESSED"));
     }
 }
