@@ -1487,7 +1487,6 @@ public final class ApkBuilderLocalServer {
     }
 
     @NonNull
-    @NonNull
     public static String guessMime(@NonNull String path) {
         String low = path.toLowerCase(Locale.US);
         if (low.endsWith(".html")) return "text/html; charset=utf-8";

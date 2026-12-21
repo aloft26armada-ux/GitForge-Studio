@@ -993,7 +993,6 @@ public final class ProjectManagerAndScaffolder {
     }
 
     @NonNull
-    @NonNull
     public JSONArray searchInProject(@NonNull File projectDir, @NonNull String query, @Nullable String replacement) throws IOException {
         return searchInProject(projectDir, query, replacement, true, false);
     }
