@@ -914,22 +914,7 @@ public final class ApkBuildOrchestrator {
             long compileStartMs = System.currentTimeMillis() - 1000L;
             String task = resolveGradleBuildTask(projectDir, buildType, outputFormat);
 
-            File gradlew = new File(projectDir, "gradlew");
-            File termuxSh = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/sh");
-            List<String> execPrefix = new ArrayList<>();
-            if (gradlew.isFile()) {
-                //noinspection ResultOfMethodCallIgnored
-                gradlew.setExecutable(true, false);
-                if (termuxSh.isFile() && termuxSh.canExecute()) {
-                    execPrefix.add(termuxSh.getAbsolutePath());
-                    execPrefix.add("./gradlew");
-                } else {
-                    execPrefix.add("./gradlew");
-                }
-            } else {
-                File termuxGradle = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/gradle");
-                execPrefix.add(termuxGradle.isFile() ? termuxGradle.getAbsolutePath() : "gradle");
-            }
+            List<String> execPrefix = resolveGradleExecutablePrefix(projectDir, manifest, buildEnv, logSink);
 
             boolean canUseGradleOffline = useOfflineFlag && hasCachedGradleArtifacts(buildEnv.get("GRADLE_USER_HOME"), manifest);
             if (!canUseGradleOffline && useOfflineFlag) {
@@ -1404,6 +1389,207 @@ public final class ApkBuildOrchestrator {
          * Gradle module, prefixes with `:app:` so unrelated companion library modules (e.g.
          * `:shell-loader`) are not unnecessarily built during APK/AAB compilation.
          */
+        @NonNull
+        public static List<String> resolveGradleExecutablePrefix(@NonNull File projectDir,
+                                                                 @Nullable JSONObject manifest,
+                                                                 @Nullable Map<String, String> buildEnv,
+                                                                 @Nullable LogSink logSink) throws IOException {
+            String shellPath = resolvePosixShellPath();
+            File gradlew = new File(projectDir, "gradlew");
+            File wrapperJar = new File(projectDir, "gradle/wrapper/gradle-wrapper.jar");
+
+            // 1. Prefer project's own ./gradlew when both script and wrapper JAR are present
+            if (gradlew.isFile() && wrapperJar.isFile() && wrapperJar.length() > 0L) {
+                //noinspection ResultOfMethodCallIgnored
+                gradlew.setExecutable(true, false);
+                List<String> cmd = new ArrayList<>();
+                if (shellPath != null) {
+                    cmd.add(shellPath);
+                    cmd.add("./gradlew");
+                } else {
+                    cmd.add(gradlew.getAbsolutePath());
+                }
+                if (logSink != null) logSink.log("GRADLE", "Using project wrapper: ./gradlew");
+                return cmd;
+            } else if (gradlew.isFile() && !wrapperJar.isFile() && logSink != null) {
+                logSink.log("GRADLE", "Project has gradlew without gradle/wrapper/gradle-wrapper.jar; falling back to cached/Termux Gradle distribution.");
+            }
+
+            // 2. Search cached Gradle distributions populated by ResourceDownloaderAndProvisioner
+            String requiredVer = "";
+            if (manifest != null) {
+                JSONObject gObj = manifest.optJSONObject("gradle");
+                if (gObj != null) requiredVer = gObj.optString("required_version", "").trim();
+            }
+            List<File> gradleHomeCandidates = new ArrayList<>();
+            if (buildEnv != null) {
+                String envGh = buildEnv.get("GRADLE_USER_HOME");
+                if (envGh != null && !envGh.trim().isEmpty()) gradleHomeCandidates.add(new File(envGh.trim()));
+                String envCache = buildEnv.get("APKBUILDER_CACHE_DIR");
+                if (envCache != null && !envCache.trim().isEmpty()) gradleHomeCandidates.add(new File(envCache.trim(), "gradle"));
+            }
+            gradleHomeCandidates.add(new File(TermuxConstants.TERMUX_HOME_DIR_PATH, "build-cache/gradle"));
+            gradleHomeCandidates.add(new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".gradle"));
+
+            File cachedGradle = findCachedGradleBinary(gradleHomeCandidates, requiredVer, logSink);
+            if (cachedGradle != null) {
+                //noinspection ResultOfMethodCallIgnored
+                cachedGradle.setExecutable(true, false);
+                List<String> cmd = new ArrayList<>();
+                if (shellPath != null) {
+                    cmd.add(shellPath);
+                    cmd.add(cachedGradle.getAbsolutePath());
+                } else {
+                    cmd.add(cachedGradle.getAbsolutePath());
+                }
+                if (logSink != null) logSink.log("GRADLE", "Using cached Gradle distribution: " + cachedGradle.getAbsolutePath());
+                return cmd;
+            }
+
+            // 3. Fallback to Termux / system-installed Gradle binary
+            File[] sysCandidates = new File[]{
+                new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/gradle"),
+                new File("/usr/bin/gradle"),
+                new File("/usr/local/bin/gradle"),
+                new File("/bin/gradle")
+            };
+            for (File cand : sysCandidates) {
+                if (cand.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cand.setExecutable(true, false);
+                    List<String> cmd = new ArrayList<>();
+                    if (shellPath != null) {
+                        cmd.add(shellPath);
+                        cmd.add(cand.getAbsolutePath());
+                    } else {
+                        cmd.add(cand.getAbsolutePath());
+                    }
+                    if (logSink != null) logSink.log("GRADLE", "Using system/Termux Gradle: " + cand.getAbsolutePath());
+                    return cmd;
+                }
+            }
+
+            throw new IOException("No Gradle executable found (project has no ./gradlew + gradle-wrapper.jar, "
+                + "no cached Gradle distribution under GRADLE_USER_HOME, and Termux $PREFIX/bin/gradle is not installed). "
+                + "Run an online build / Prepare Resources to download Gradle automatically, or run `pkg install gradle` in Termux.");
+        }
+
+        @Nullable
+        private static String resolvePosixShellPath() {
+            File[] shells = new File[]{
+                new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/sh"),
+                new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/bash"),
+                new File("/system/bin/sh"),
+                new File("/bin/sh")
+            };
+            for (File sh : shells) {
+                if (sh.isFile() && sh.canExecute()) return sh.getAbsolutePath();
+            }
+            return null;
+        }
+
+        @Nullable
+        private static File findCachedGradleBinary(@NonNull List<File> gradleHomes,
+                                                   @NonNull String requiredVersion,
+                                                   @Nullable LogSink logSink) {
+            String safeReq = requiredVersion.replaceAll("[^A-Za-z0-9._-]", "_");
+            // Pass 1: exact required version
+            if (!safeReq.isEmpty()) {
+                for (File gh : gradleHomes) {
+                    if (gh == null || !gh.isDirectory()) continue;
+                    File verDir = new File(gh, safeReq);
+                    File bin = locateGradleBinInsideVersionDir(verDir, requiredVersion, logSink);
+                    if (bin != null) return bin;
+                }
+            }
+            // Pass 2: any cached version under <gradleHome>/<ver>/dist/.../bin/gradle (newest lexical match first)
+            List<File> found = new ArrayList<>();
+            for (File gh : gradleHomes) {
+                if (gh == null || !gh.isDirectory()) continue;
+                File[] kids = gh.listFiles();
+                if (kids != null) {
+                    for (File k : kids) {
+                        if (!k.isDirectory()) continue;
+                        String n = k.getName();
+                        if ("caches".equals(n) || "daemon".equals(n) || "native".equals(n) || "jdks".equals(n)) continue;
+                        if ("wrapper".equals(n)) {
+                            collectWrapperDistGradleBins(new File(k, "dists"), found);
+                        } else {
+                            File bin = locateGradleBinInsideVersionDir(k, n, logSink);
+                            if (bin != null) found.add(bin);
+                        }
+                    }
+                }
+            }
+            if (!found.isEmpty()) {
+                found.sort((a, b) -> b.getAbsolutePath().compareTo(a.getAbsolutePath()));
+                return found.get(0);
+            }
+            return null;
+        }
+
+        @Nullable
+        private static File locateGradleBinInsideVersionDir(@NonNull File verDir,
+                                                            @NonNull String versionHint,
+                                                            @Nullable LogSink logSink) {
+            if (!verDir.isDirectory()) return null;
+            File distDir = new File(verDir, "dist");
+            File bin = scanDistDirForGradleBin(distDir);
+            if (bin != null) return bin;
+            // Direct unpacked layout: <verDir>/gradle-<ver>/bin/gradle or <verDir>/bin/gradle
+            bin = scanDistDirForGradleBin(verDir);
+            if (bin != null) return bin;
+
+            // If gradle-<ver>-bin.zip exists in cache but dist/ wasn't extracted yet, auto-extract once
+            File zip = new File(verDir, "gradle-" + versionHint + "-bin.zip");
+            if (!zip.isFile()) {
+                File[] zips = verDir.listFiles((d, name) -> name.startsWith("gradle-") && name.endsWith(".zip"));
+                if (zips != null && zips.length > 0) zip = zips[0];
+            }
+            if (zip.isFile() && zip.length() > 1024L) {
+                try {
+                    if (logSink != null) logSink.log("GRADLE", "Extracting cached Gradle archive " + zip.getName() + "...");
+                    GlobalResourceCacheManager.safeExtractZip(zip, distDir);
+                    bin = scanDistDirForGradleBin(distDir);
+                    if (bin != null) return bin;
+                } catch (Exception ignored) {
+                }
+            }
+            return null;
+        }
+
+        @Nullable
+        private static File scanDistDirForGradleBin(@NonNull File dir) {
+            if (!dir.isDirectory()) return null;
+            File direct = new File(dir, "bin/gradle");
+            if (direct.isFile()) return direct;
+            File[] kids = dir.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    if (k.isDirectory()) {
+                        File cand = new File(k, "bin/gradle");
+                        if (cand.isFile()) return cand;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void collectWrapperDistGradleBins(@NonNull File distsDir, @NonNull List<File> out) {
+            if (!distsDir.isDirectory()) return;
+            File[] verDirs = distsDir.listFiles();
+            if (verDirs == null) return;
+            for (File vd : verDirs) {
+                if (!vd.isDirectory()) continue;
+                File[] hashDirs = vd.listFiles();
+                if (hashDirs == null) continue;
+                for (File hd : hashDirs) {
+                    File bin = scanDistDirForGradleBin(hd);
+                    if (bin != null) out.add(bin);
+                }
+            }
+        }
+
         @NonNull
         public static String resolveGradleBuildTask(@NonNull File projectDir,
                                                     @NonNull String buildType,

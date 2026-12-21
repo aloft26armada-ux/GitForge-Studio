@@ -393,7 +393,18 @@ public final class ResourceDownloaderAndProvisioner {
             if ("gradle".equals(type) && sourceUrl.startsWith("https://")) {
                 File zipDest = new File(cacheTarget, "gradle-" + version + "-bin.zip");
                 long bytes = downloadHttpsFileAtomic(buildJobId, requirement, sourceUrl, zipDest, cancelFlag);
-                GlobalResourceCacheManager.safeExtractZip(zipDest, new File(cacheTarget, "dist"));
+                File distDir = new File(cacheTarget, "dist");
+                GlobalResourceCacheManager.safeExtractZip(zipDest, distDir);
+                File[] unpacked = distDir.listFiles();
+                if (unpacked != null) {
+                    for (File u : unpacked) {
+                        File gBin = new File(u, "bin/gradle");
+                        if (gBin.isFile()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            gBin.setExecutable(true, false);
+                        }
+                    }
+                }
                 return new DownloadOutcome(zipDest, null, bytes, sourceUrl);
             }
 

@@ -3074,4 +3074,58 @@ public class HybridApkBuilderAcceptanceTest {
             }
         }
     }
+
+    @Test
+    public void test53_fix88GradleExecutableResolutionWithoutWrapperAndAutoExtract() throws Exception {
+        File projNoWrapper = new File(mTempRoot, "proj_no_gradlew");
+        projNoWrapper.mkdirs();
+
+        File gradleHome = new File(mTempRoot, "fake_gradle_home");
+        File cachedBin = new File(gradleHome, "8.7/dist/gradle-8.7/bin/gradle");
+        ProjectManagerAndScaffolder.writeText(cachedBin, "#!/usr/bin/env sh\necho ok\n");
+
+        Map<String, String> env = new HashMap<>();
+        env.put("GRADLE_USER_HOME", gradleHome.getAbsolutePath());
+        JSONObject manifest = new JSONObject().put("gradle", new JSONObject().put("required_version", "8.7"));
+
+        // 1. Project WITHOUT ./gradlew resolves directly to cached Gradle dist wrapped with sh
+        List<String> cmd1 = ApkBuildOrchestrator.RealTermuxGradleCompiler.resolveGradleExecutablePrefix(
+            projNoWrapper, manifest, env, null);
+        assertFalse(cmd1.isEmpty());
+        assertEquals(cachedBin.getAbsolutePath(), cmd1.get(cmd1.size() - 1));
+        assertFalse("Must never fall back to bare 'gradle' command", cmd1.contains("gradle"));
+
+        // 2. Project WITH ./gradlew but MISSING gradle-wrapper.jar still falls back cleanly to cached Gradle
+        ProjectManagerAndScaffolder.writeText(new File(projNoWrapper, "gradlew"), "#!/bin/sh\n");
+        List<String> cmd2 = ApkBuildOrchestrator.RealTermuxGradleCompiler.resolveGradleExecutablePrefix(
+            projNoWrapper, manifest, env, null);
+        assertEquals(cachedBin.getAbsolutePath(), cmd2.get(cmd2.size() - 1));
+
+        // 3. Project WITH BOTH ./gradlew AND gradle-wrapper.jar uses ./gradlew
+        ProjectManagerAndScaffolder.writeText(new File(projNoWrapper, "gradle/wrapper/gradle-wrapper.jar"), "PK\003\004");
+        List<String> cmd3 = ApkBuildOrchestrator.RealTermuxGradleCompiler.resolveGradleExecutablePrefix(
+            projNoWrapper, manifest, env, null);
+        assertEquals("./gradlew", cmd3.get(cmd3.size() - 1));
+
+        // 4. Cached gradle-9.0.0-bin.zip without dist/ gets auto-extracted on the fly
+        File projZipOnly = new File(mTempRoot, "proj_zip_only");
+        projZipOnly.mkdirs();
+        File gh2 = new File(mTempRoot, "fake_gradle_home_zip");
+        File zipFile = new File(gh2, "9.0.0/gradle-9.0.0-bin.zip");
+        zipFile.getParentFile().mkdirs();
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
+            zos.putNextEntry(new ZipEntry("gradle-9.0.0/bin/gradle"));
+            byte[] payload = new byte[2048];
+            java.util.Arrays.fill(payload, (byte) '#');
+            zos.write(payload);
+            zos.closeEntry();
+        }
+        Map<String, String> env2 = new HashMap<>();
+        env2.put("GRADLE_USER_HOME", gh2.getAbsolutePath());
+        JSONObject manifest9 = new JSONObject().put("gradle", new JSONObject().put("required_version", "9.0.0"));
+        List<String> cmd4 = ApkBuildOrchestrator.RealTermuxGradleCompiler.resolveGradleExecutablePrefix(
+            projZipOnly, manifest9, env2, null);
+        assertTrue("Expected auto-extracted gradle-9.0.0/bin/gradle, got: " + cmd4,
+            cmd4.get(cmd4.size() - 1).endsWith("gradle-9.0.0/bin/gradle"));
+    }
 }

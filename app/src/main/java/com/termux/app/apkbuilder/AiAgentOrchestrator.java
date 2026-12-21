@@ -952,7 +952,20 @@ public final class AiAgentOrchestrator {
                     if (!task.matches("^[A-Za-z0-9:_-]{2,80}$")) {
                         return res.put("ok", false).put("output", "Invalid Gradle task name: " + task);
                     }
-                    String cmd = "sh ./gradlew " + task + " --no-daemon --build-cache -Pandroid.aapt2FromMavenOverride=\"$PREFIX/bin/aapt2\"";
+                    String gradleLauncher;
+                    try {
+                        List<String> gPrefix = ApkBuildOrchestrator.RealTermuxGradleCompiler.resolveGradleExecutablePrefix(
+                            projectDir, null, null, null);
+                        StringBuilder gsb = new StringBuilder();
+                        for (int gi = 0; gi < gPrefix.size(); gi++) {
+                            if (gi > 0) gsb.append(' ');
+                            gsb.append(ProotDesktopPreset.shQuote(gPrefix.get(gi)));
+                        }
+                        gradleLauncher = gsb.toString();
+                    } catch (Exception ignored) {
+                        gradleLauncher = "sh ./gradlew";
+                    }
+                    String cmd = gradleLauncher + " " + task + " --no-daemon --build-cache -Pandroid.aapt2FromMavenOverride=\"$PREFIX/bin/aapt2\"";
                     ShellResult sr = mShellRunner.run(projectDir, cmd, 240, session.cancelFlag, session.activeProcess);
                     String www = sr.exitCode == 0 ? "" : ApkBuildOrchestrator.extractWhatWentWrong(sr.output, "");
                     String summaryOut = sr.exitCode == 0
