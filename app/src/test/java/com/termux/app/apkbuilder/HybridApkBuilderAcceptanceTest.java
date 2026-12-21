@@ -31,6 +31,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -2019,5 +2020,462 @@ public class HybridApkBuilderAcceptanceTest {
 
         // 8. Secret filter must block apkbuilder-keystores/ paths from ever being pushed to GitHub
         assertTrue(ProjectManagerAndScaffolder.isBlockedSecret("apkbuilder-keystores/local_developer/proj/testkey_untrusted.jks"));
+    }
+
+    @Test
+    public void test36_fix66ProotDistroManagerPresetsCatalogAndEmbeddedX11Scripts() throws Exception {
+        // 1. Verify all 6 curated modified distro presets (Ubuntu 26.04, Debian 13, Kali, Alpine, Arch, Fedora)
+        List<ProotDistroManager.ModifiedDistroPreset> presets = ProotDistroManager.getModifiedPresets();
+        assertEquals(6, presets.size());
+        assertEquals("ubuntu:26.04", ProotDistroManager.findPreset("ubuntu").ociImage);
+        assertEquals("debian:trixie", ProotDistroManager.findPreset("debian").ociImage);
+        assertEquals("kalilinux/kali-rolling", ProotDistroManager.findPreset("kali").ociImage);
+        assertEquals("alpine:3.25", ProotDistroManager.findPreset("alpine").ociImage);
+        assertEquals("menci/archlinuxarm:base", ProotDistroManager.findPreset("archlinux").ociImage);
+        assertEquals("fedora:45", ProotDistroManager.findPreset("fedora").ociImage);
+        String archInstall = ProotDistroManager.buildInstallDistroScript("archlinux", "", true, "xfce");
+        assertTrue(archInstall.contains("menci/archlinuxarm:base"));
+        assertTrue(archInstall.contains("ghcr.io/fwcd/archlinux:latest"));
+        assertTrue(archInstall.contains("DisableSandbox"));
+        assertTrue(archInstall.contains("CheckSpace"));
+
+        // 2. Verify embedded Termux:X11 (:lorie) launch script & GPU backend selectors
+        String virglScript = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "ubuntu", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_VIRGL, true);
+        assertTrue(virglScript.contains("com.termux.x11.CmdEntryPoint :0"));
+        assertTrue(virglScript.contains("virgl_test_server_android"));
+        assertTrue(virglScript.contains("GALLIUM_DRIVER=virpipe"));
+        assertTrue(virglScript.contains("pulseaudio --start"));
+
+        String turnipScript = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "debian", ProotDesktopPreset.DE_LXQT, ProotDesktopPreset.GPU_TURNIP, false);
+        assertTrue(turnipScript.contains("MESA_LOADER_DRIVER_OVERRIDE=zink"));
+        assertTrue(turnipScript.contains("TU_DEBUG=noconform"));
+        assertTrue(turnipScript.contains("startlxqt"));
+        assertFalse(turnipScript.contains("pulseaudio --start"));
+
+        // 3. Verify 1-Tap Desktop Apps catalog, zero-subprocess rootfs detection & --no-sandbox patch
+        File fakeRootfsRoot = new File(mTempRoot, "proot_rootfs");
+        File ubuntuRootfs = new File(fakeRootfsRoot, "ubuntu");
+        File debianRootfs = new File(fakeRootfsRoot, "debian");
+        new File(ubuntuRootfs, "usr/bin").mkdirs();
+        new File(debianRootfs, "usr/bin").mkdirs();
+        ProjectManagerAndScaffolder.writeText(new File(ubuntuRootfs, "usr/bin/startxfce4"), "#!/bin/sh\n");
+        ProjectManagerAndScaffolder.writeText(new File(ubuntuRootfs, "usr/bin/chromium"), "#!/bin/sh\n");
+        ProjectManagerAndScaffolder.writeText(new File(ubuntuRootfs, "usr/bin/code"), "#!/bin/sh\n");
+
+        java.util.Set<String> detectedApps = ProotDesktopAppCatalog.detectInstalledAppsInRootfs(ubuntuRootfs);
+        assertTrue(detectedApps.contains("chromium"));
+        assertTrue(detectedApps.contains("vscode"));
+        assertFalse(detectedApps.contains("blender"));
+
+        String chromeInstall = ProotDesktopAppCatalog.buildInstallAppScript("ubuntu", "chromium");
+        assertTrue(chromeInstall.contains("--no-sandbox"));
+        String vscodeInstall = ProotDesktopAppCatalog.buildInstallAppScript("ubuntu", "vscode");
+        assertTrue(vscodeInstall.contains("linux-deb-arm64"));
+        assertTrue(vscodeInstall.contains("--no-sandbox"));
+
+        // 4. Verify persistent state last-used sorting & isolated storage outside keystores
+        File prootStateDir = new File(mTempRoot, ".gitforge-proot");
+        File prootBackupsDir = new File(mTempRoot, "proot-backups");
+        ProotDistroManager mgr = new ProotDistroManager(mCtx, prootStateDir, prootBackupsDir, fakeRootfsRoot);
+        mgr.recordDistroUsed("ubuntu");
+        Thread.sleep(15L);
+        mgr.recordDistroUsed("debian");
+        mgr.recordAppUsed("firefox");
+
+        JSONObject payload = mgr.buildDistrosAndAppsPayload("");
+        assertTrue(payload.getBoolean("ok"));
+        assertEquals(2, payload.getInt("installed_count"));
+        // Most recently used installed distro ('debian') must sort first
+        assertEquals("debian", payload.getJSONArray("distros").getJSONObject(0).getString("alias"));
+        assertEquals("ubuntu", payload.getJSONArray("distros").getJSONObject(1).getString("alias"));
+        assertTrue(payload.getJSONArray("distros").getJSONObject(1).getBoolean("desktop_installed"));
+        // Most recently used desktop app ('firefox') must sort first
+        assertEquals("firefox", payload.getJSONArray("desktop_apps").getJSONObject(0).getString("id"));
+        assertTrue(new File(prootStateDir, "state.json").isFile());
+    }
+
+    @Test
+    public void test37_fix67Phase4AiAssistantProotToolBridgeAndSafetyGate() throws Exception {
+        // 1. Verify canonical tool alias normalization for all 6 PRoot tools
+        assertEquals("proot_list_distros", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "list_proot_distros")));
+        assertEquals("proot_install_distro", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "install_proot_distro")));
+        assertEquals("proot_exec", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "proot_run")));
+        assertEquals("proot_setup_desktop", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "setup_proot_desktop")));
+        assertEquals("proot_install_app", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "install_proot_app")));
+        assertEquals("proot_desktop_control", AiAgentOrchestrator.extractCanonicalToolName(new JSONObject().put("tool", "proot_launch_desktop")));
+
+        // 2. Prepare synthetic PRoot container rootfs & isolated manager
+        File fakeRootfsRoot = new File(mTempRoot, "p4_rootfs");
+        File ubuntuRootfs = new File(fakeRootfsRoot, "ubuntu");
+        new File(ubuntuRootfs, "usr/bin").mkdirs();
+        ProjectManagerAndScaffolder.writeText(new File(ubuntuRootfs, "usr/bin/apt-get"), "#!/bin/sh\n");
+        File p4StateDir = new File(mTempRoot, "p4_state");
+        File p4BackupsDir = new File(mTempRoot, "p4_backups");
+        ProotDistroManager prootMgr = new ProotDistroManager(mCtx, p4StateDir, p4BackupsDir, fakeRootfsRoot);
+
+        // 3. Mock LLM driving 2-step autonomous PRoot workflow WITHOUT any active Android project
+        final AtomicInteger llmTurn = new AtomicInteger(0);
+        final java.util.List<String> executedShellCmds = new java.util.ArrayList<>();
+        AiAppAssistantEngine.AiHttpClient mockLlm = (method, url, headers, body) -> {
+            int step = llmTurn.incrementAndGet();
+            String replyJson;
+            if (step == 1) {
+                replyJson = "{\"thought\":\"Inspect PRoot distros, run uname inside ubuntu, install Chromium, and launch embedded X11.\","
+                    + "\"tool_calls\":["
+                    + "{\"tool\":\"proot_list_distros\",\"args\":{}},"
+                    + "{\"tool\":\"proot_exec\",\"args\":{\"alias\":\"ubuntu\",\"command\":\"uname -m\"}},"
+                    + "{\"tool\":\"proot_install_app\",\"args\":{\"alias\":\"ubuntu\",\"app_id\":\"chromium\"}},"
+                    + "{\"tool\":\"proot_desktop_control\",\"args\":{\"action\":\"launch\",\"alias\":\"ubuntu\",\"desktop\":\"xfce\",\"gpu\":\"virgl\",\"audio\":true}},"
+                    + "{\"tool\":\"proot_exec\",\"args\":{\"alias\":\"ubuntu\",\"command\":\"rm -rf /\"}}"
+                    + "],\"final_response\":\"\"}";
+            } else {
+                replyJson = "{\"thought\":\"All PRoot checks and installs succeeded and dangerous command was blocked.\","
+                    + "\"tool_calls\":[],"
+                    + "\"final_response\":\"Ubuntu PRoot is ready with Chromium (--no-sandbox) and embedded X11 VirGL launched.\"}";
+            }
+            JSONObject resp = new JSONObject()
+                .put("choices", new org.json.JSONArray().put(
+                    new JSONObject().put("message", new JSONObject().put("content", replyJson))));
+            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+        };
+
+        AiAgentOrchestrator.ShellRunner mockShell = (workDir, command, timeoutSec, cancelFlag, procRef) -> {
+            executedShellCmds.add(command);
+            return new AiAgentOrchestrator.ShellResult(0, "aarch64\nOK\n", false);
+        };
+        AiAgentOrchestrator.FileDownloader mockDl = (url, dest) -> new JSONObject().put("size_bytes", 0).put("sha256", "");
+
+        AiAppAssistantEngine ai = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, mockLlm);
+        ai.saveAiConfig("user_p4", new JSONObject()
+            .put("provider", "openai")
+            .put("api_key", "sk-test-phase4-1234567890abcdef")
+            .put("model_id", "gpt-4o-mini"));
+
+        AiAgentOrchestrator orch = new AiAgentOrchestrator(mCtx, mDb, mProjects, ai, mockShell, mockDl, prootMgr);
+        JSONObject sess = orch.runUserTurnSynchronously("user_p4", new JSONObject()
+            .put("project_id", "")
+            .put("message", "Check PRoot distros, run uname -m in ubuntu, install Chromium, and launch XFCE with VirGL")
+            .put("auto_approve", true));
+
+        assertEquals("IDLE", sess.getString("status"));
+        assertEquals(3, executedShellCmds.size());
+        assertTrue(executedShellCmds.get(0).contains("proot-distro login 'ubuntu'"));
+        assertTrue(executedShellCmds.get(0).contains("uname -m"));
+        assertTrue(executedShellCmds.get(1).contains("--no-sandbox"));
+        assertTrue(executedShellCmds.get(2).contains("com.termux.x11.CmdEntryPoint :0"));
+        assertTrue(executedShellCmds.get(2).contains("GALLIUM_DRIVER=virpipe"));
+
+        // Verify dangerous rm -rf / inside proot_exec was blocked cleanly in timeline
+        String timelineStr = sess.getJSONArray("timeline").toString();
+        assertTrue(timelineStr.contains("Blocked dangerous command inside PRoot"));
+        assertTrue(timelineStr.contains("Ubuntu PRoot is ready"));
+
+        // Verify persistent PRoot state recorded both distro & app usage
+        JSONObject st = prootMgr.readState();
+        assertTrue(st.getJSONObject("distro_last_used").optLong("ubuntu", 0L) > 0L);
+        assertTrue(st.getJSONObject("app_last_used").optLong("chromium", 0L) > 0L);
+        assertEquals("virgl", st.getString("preferred_gpu"));
+    }
+
+    @Test
+    public void test38_fix68ProotV5ContainersDiscoveryListParserAndIdempotentInstall() throws Exception {
+        // 1. Simulate proot-distro v5.x directory layout: containers/ubuntu/rootfs (with empty v4 installed-rootfs)
+        File v4Root = new File(mTempRoot, "v4_empty_rootfs");
+        v4Root.mkdirs();
+        File v5Containers = new File(mTempRoot, "v5_containers");
+        File v5UbuntuRootfs = new File(v5Containers, "ubuntu/rootfs");
+        new File(v5UbuntuRootfs, "usr/bin").mkdirs();
+        ProjectManagerAndScaffolder.writeText(new File(v5UbuntuRootfs, "usr/bin/startxfce4"), "#!/bin/sh\n");
+        ProjectManagerAndScaffolder.writeText(new File(v5UbuntuRootfs, "usr/bin/firefox"), "#!/bin/sh\n");
+
+        File xdgContainers = new File(mTempRoot, "xdg_containers");
+        File xdgKaliRootfs = new File(xdgContainers, "kali/rootfs");
+        new File(xdgKaliRootfs, "usr/bin").mkdirs();
+        ProjectManagerAndScaffolder.writeText(new File(xdgKaliRootfs, "usr/bin/nmap"), "#!/bin/sh\n");
+
+        File stDir = new File(mTempRoot, "f68_state");
+        File bkDir = new File(mTempRoot, "f68_backups");
+        ProotDistroManager mgr = new ProotDistroManager(mCtx, stDir, bkDir, v4Root, v5Containers, xdgContainers);
+
+        JSONObject payload = mgr.buildDistrosAndAppsPayload("ubuntu");
+        assertTrue(payload.getBoolean("ok"));
+        assertEquals("Both v5.x containers/ubuntu/rootfs and XDG containers/kali/rootfs must be discovered",
+            2, payload.getInt("installed_count"));
+        assertEquals("ubuntu", payload.getString("target_app_distro"));
+
+        // Verify ubuntu card is marked installed with detected XFCE desktop and firefox app
+        boolean sawUbuntuInstalled = false;
+        org.json.JSONArray distros = payload.getJSONArray("distros");
+        for (int i = 0; i < distros.length(); i++) {
+            JSONObject d = distros.getJSONObject(i);
+            if ("ubuntu".equals(d.getString("alias"))) {
+                assertTrue(d.getBoolean("installed"));
+                assertTrue(d.getBoolean("desktop_installed"));
+                assertEquals("xfce", d.getString("detected_desktop"));
+                sawUbuntuInstalled = true;
+            }
+        }
+        assertTrue(sawUbuntuInstalled);
+
+        boolean sawFirefoxInstalled = false;
+        org.json.JSONArray apps = payload.getJSONArray("desktop_apps");
+        for (int i = 0; i < apps.length(); i++) {
+            JSONObject a = apps.getJSONObject(i);
+            if ("firefox".equals(a.getString("id"))) {
+                assertTrue("Expected firefox detected inside v5 containers/ubuntu/rootfs", a.getBoolean("installed"));
+                sawFirefoxInstalled = true;
+            }
+        }
+        assertTrue(sawFirefoxInstalled);
+
+        // 2. Verify `proot-distro list` parser handles both v5.x and v4.x output formats
+        String v5List = "Installed containers:\n  * ubuntu (ubuntu:26.04)\n  * mydev\n\nSupported distributions:\n  * alpine\n";
+        java.util.Set<String> v5Parsed = ProotDistroManager.parseInstalledAliasesFromListOutput(v5List);
+        assertTrue(v5Parsed.contains("ubuntu"));
+        assertTrue(v5Parsed.contains("mydev"));
+        assertFalse(v5Parsed.contains("alpine"));
+
+        String v4List = "Supported distributions:\n  * Ubuntu < ubuntu > (installed)\n  * Debian < debian >\n";
+        java.util.Set<String> v4Parsed = ProotDistroManager.parseInstalledAliasesFromListOutput(v4List);
+        assertTrue(v4Parsed.contains("ubuntu"));
+        assertFalse(v4Parsed.contains("debian"));
+
+        // 3. Verify idempotent install script checks v5/XDG/v4 dirs before calling proot-distro install
+        String idempScript = ProotDistroManager.buildInstallDistroScript("ubuntu", "", true, "xfce");
+        assertTrue(idempScript.contains("ALREADY_INSTALLED=1"));
+        assertTrue(idempScript.contains("var/lib/proot-distro/containers/"));
+        assertTrue(idempScript.contains(".local/share/proot-distro/containers/"));
+        assertTrue(idempScript.contains("reusing existing container"));
+
+        String resetScript = ProotDistroManager.buildResetDistroScript("ubuntu");
+        assertTrue(resetScript.contains("proot-distro reset 'ubuntu'"));
+    }
+
+    @Test
+    public void test39_fix69EmbeddedX11NoPgrepSelfMatchXkbAndPreflightVerification() {
+        String launch = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "ubuntu", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_VIRGL, true);
+        // Must NEVER use unescaped pgrep -f 'com.termux.x11.CmdEntryPoint' that matches sh -c itself
+        assertFalse(launch.contains("pgrep -f 'com.termux.x11.CmdEntryPoint'"));
+        assertFalse(launch.contains("pgrep -f 'virgl_test_server_android'"));
+        assertTrue(launch.contains("pgrep -f '[a]pp_process.*[C]mdEntryPoint'"));
+        assertTrue(launch.contains("pgrep -f '[v]irgl_test_server_android'"));
+        // Must resolve XKB_CONFIG_ROOT, wait for real X0 socket, run preflight check, and log errors
+        assertTrue(launch.contains("XKB_CONFIG_ROOT"));
+        assertTrue(launch.contains(".X11-unix/X0"));
+        assertTrue(launch.contains("x11-server.log"));
+        assertTrue(launch.contains("Setup DE"));
+        assertTrue(launch.contains(ProotDesktopPreset.GUEST_CLEAN_PATH));
+
+        String stop = ProotDesktopPreset.buildStopDaemonsScript();
+        assertFalse(stop.contains("pkill -f 'com.termux.x11.CmdEntryPoint'"));
+        assertTrue(stop.contains("pkill -f '[a]pp_process.*[C]mdEntryPoint'"));
+        assertTrue(stop.contains(".X11-unix/X0"));
+
+        String boot = ProotDistroManager.buildBootstrapProotScript();
+        assertTrue(boot.contains("xkeyboard-config"));
+
+        // Verify fix70 nativeLibraryDir propagation & extracted libXlorie.so resolution
+        String launchWithNative = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "/data/app/lib/arm64", "ubuntu", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_SOFTWARE, true);
+        assertTrue(launchWithNative.contains("NATIVE_LIB_DIR='/data/app/lib/arm64'"));
+        assertTrue(launchWithNative.contains("TERMUX_X11_NATIVE_LIB_DIR=\"$NATIVE_LIB_DIR\""));
+        assertTrue(launchWithNative.contains("libXlorie.so"));
+        assertTrue(launchWithNative.contains("logcat -d"));
+    }
+
+    @Test
+    public void test40_fix71X11BlackScreenHardeningKeepAliveSocketGpuFallbackAndAudioGuard() {
+        // 1. Socket/IPC mismatch fix: stale socket probe, -listen tcp, explicit $PREFIX/tmp:/tmp bind, and DISPLAY fallback
+        String virglLaunch = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "/data/app/lib/arm64", "ubuntu", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_VIRGL, true);
+        assertTrue(virglLaunch.contains("-listen tcp"));
+        assertTrue(virglLaunch.contains("--shared-tmp -- /bin/sh -c"));
+        assertTrue(virglLaunch.contains("if [ -S /tmp/.X11-unix/X0 ]; then export DISPLAY=:0; else export DISPLAY=127.0.0.1:0; fi"));
+        // Verify fix74 glycin/bwrap passthrough shim & clean D-Bus session startup
+        assertTrue(virglLaunch.contains("GITFORGE_PROOT_BWRAP_SHIM"));
+        assertTrue(virglLaunch.contains("dbus-run-session"));
+        assertTrue(virglLaunch.contains("unset DBUS_SESSION_BUS_ADDRESS"));
+        assertTrue(virglLaunch.contains("Stale or unresponsive :0 socket detected"));
+
+        // 2. GPU acceleration incompatibility fix: VirGL + Turnip (/dev/kgsl-3d0) + GLX probe auto-fallback to llvmpipe + xfwm4 use_compositing=false
+        assertTrue(virglLaunch.contains("auto-falling back to Mesa software (llvmpipe)"));
+        assertTrue(virglLaunch.contains("use_compositing\" type=\"bool\" value=\"false\""));
+        assertTrue(virglLaunch.contains("glxinfo -B"));
+        assertTrue(virglLaunch.contains("xset s off -dpms s noblank"));
+
+        String turnipLaunch = ProotDesktopPreset.buildEmbeddedX11LaunchScript(
+            "/data/app/base.apk", "/data/app/lib/arm64", "debian", ProotDesktopPreset.DE_XFCE, ProotDesktopPreset.GPU_TURNIP, false);
+        assertTrue(turnipLaunch.contains("/dev/kgsl-3d0"));
+        assertTrue(turnipLaunch.contains("EFFECTIVE_GPU='software'"));
+
+        // 3. Audio / PulseAudio deadlock fix: non-blocking TCP 4713 probe, NO_AT_BRIDGE=1, autospawn=no, unset PULSE_SERVER when disabled/unresponsive
+        assertTrue(virglLaunch.contains("NO_AT_BRIDGE=1"));
+        assertTrue(virglLaunch.contains("autospawn = no"));
+        assertTrue(virglLaunch.contains("4713"));
+        assertTrue(virglLaunch.contains("unset PULSE_SERVER"));
+        assertTrue(turnipLaunch.contains("PULSE_READY=0"));
+
+        // 4. Desktop setup script also disables xfwm4 hardware compositor & screen lockers
+        String setup = ProotDesktopPreset.buildDesktopSetupScript("ubuntu", ProotDesktopPreset.DE_XFCE);
+        assertTrue(setup.contains("use_compositing"));
+        assertTrue(setup.contains("NO_AT_BRIDGE=1"));
+        assertTrue(setup.contains("autospawn = no"));
+    }
+
+    @Test
+    public void test41_fix75TurboIncrementalGradleFlagsFallbackAndAssetHotRepackage() throws Exception {
+        // 1. Verify Debug Turbo Gradle args include warm daemon, parallel, VFS watch, config cache & device ABI/API
+        TurboBuildAccelerator.TurboConfig cfg = new TurboBuildAccelerator.TurboConfig(true, true, true, true, true, 4);
+        List<String> dbgArgs = TurboBuildAccelerator.buildTurboGradleArgs(
+            java.util.Arrays.asList("/bin/sh", "./gradlew"), ":app:assembleDebug", "debug", "apk",
+            true, "/usr/bin/aapt2", cfg, "arm64-v8a", 34);
+        assertTrue(dbgArgs.contains("--daemon"));
+        assertTrue(dbgArgs.contains("--parallel"));
+        assertTrue(dbgArgs.contains("--max-workers=4"));
+        assertTrue(dbgArgs.contains("--build-cache"));
+        assertTrue(dbgArgs.contains("--configuration-cache"));
+        assertTrue(dbgArgs.contains("-Dorg.gradle.vfs.watch=true"));
+        assertTrue(dbgArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
+        assertTrue(dbgArgs.contains("-Pandroid.injected.build.api=34"));
+        assertTrue(dbgArgs.contains("-Pandroid.aapt2FromMavenOverride=/usr/bin/aapt2"));
+
+        // 2. Verify Release builds NEVER inject Debug device ABI/API filters
+        List<String> relArgs = TurboBuildAccelerator.buildTurboGradleArgs(
+            java.util.Collections.singletonList("./gradlew"), ":app:assembleRelease", "release", "apk",
+            false, null, cfg, "arm64-v8a", 34);
+        assertFalse(relArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
+        assertFalse(relArgs.contains("-Pandroid.injected.build.api=34"));
+
+        // 3. Verify configuration-cache failure detection & safe stripping fallback
+        assertTrue(TurboBuildAccelerator.isConfigurationCacheFailure("Configuration cache problems found in this build."));
+        assertTrue(TurboBuildAccelerator.isConfigurationCacheFailure("Invocation of 'Task.project' at execution time is unsupported."));
+        assertFalse(TurboBuildAccelerator.isConfigurationCacheFailure("error: cannot find symbol MainActivity"));
+        List<String> stripped = TurboBuildAccelerator.stripConfigurationCacheArgs(dbgArgs);
+        assertFalse(stripped.contains("--configuration-cache"));
+        assertTrue(stripped.contains("--no-configuration-cache"));
+
+        // 4. Verify Asset-Only Hot-Repackage fast-path end-to-end
+        File projDir = new File(mTempRoot, "hot_proj");
+        File srcJava = new File(projDir, "app/src/main/java/com/demo/Main.java");
+        File assetsDir = new File(projDir, "app/src/main/assets");
+        File indexAsset = new File(assetsDir, "index.html");
+        ProjectManagerAndScaffolder.writeText(srcJava, "package com.demo; class Main {}");
+        ProjectManagerAndScaffolder.writeText(indexAsset, "<h1>v1</h1>");
+
+        // Build base synthetic Debug APK containing STORED resources.arsc + stale META-INF/CERT.SF + old asset
+        File baseApk = new File(mTempRoot, "base-debug.apk");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(baseApk))) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write("<manifest/>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            byte[] arsc = "ARSC-STORED-BYTES".getBytes(StandardCharsets.UTF_8);
+            ZipEntry arscEntry = new ZipEntry("resources.arsc");
+            arscEntry.setMethod(ZipEntry.STORED);
+            arscEntry.setSize(arsc.length);
+            arscEntry.setCompressedSize(arsc.length);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(arsc);
+            arscEntry.setCrc(crc.getValue());
+            zos.putNextEntry(arscEntry);
+            zos.write(arsc);
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("META-INF/CERT.SF"));
+            zos.write("old-sig".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("assets/index.html"));
+            zos.write("<h1>v1</h1>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+
+        File metaDir = new File(mTempRoot, "hot_meta");
+        String fpNonAsset1 = TurboBuildAccelerator.computeNonAssetFingerprint(projDir);
+        String fpAssets1 = TurboBuildAccelerator.computeAssetsFingerprint(assetsDir);
+        TurboBuildAccelerator.saveHotRepackageSnapshot(metaDir, "proj_hot", baseApk, fpNonAsset1, fpAssets1);
+
+        // Edit ONLY assets/index.html -> non-asset fingerprint stays identical, hot-repackage HITS!
+        ProjectManagerAndScaffolder.writeText(indexAsset, "<h1>v2-instant</h1>");
+        String fpNonAsset2 = TurboBuildAccelerator.computeNonAssetFingerprint(projDir);
+        String fpAssets2 = TurboBuildAccelerator.computeAssetsFingerprint(assetsDir);
+        assertEquals(fpNonAsset1, fpNonAsset2);
+        assertFalse(fpAssets1.equals(fpAssets2));
+
+        TurboBuildAccelerator.ApkSignerHook mockSigner = (unsignedApk, signedOut, pDir, log) -> {
+            Files.copy(unsignedApk.toPath(), signedOut.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        };
+        ApkBuildOrchestrator.LogSink noopLog = (level, msg) -> {};
+        TurboBuildAccelerator.HotRepackageResult hitRes = TurboBuildAccelerator.tryAssetOnlyHotRepackage(
+            metaDir, "proj_hot", projDir, fpNonAsset2, fpAssets2, new File(mTempRoot, "hot_work"), mockSigner, noopLog);
+        assertTrue("Expected Asset-Only Hot-Repackage hit", hitRes.hit);
+        assertNotNull(hitRes.artifact);
+        try (java.util.zip.ZipFile outZf = new java.util.zip.ZipFile(hitRes.artifact)) {
+            assertNull("Old META-INF/CERT.SF must be stripped before re-signing", outZf.getEntry("META-INF/CERT.SF"));
+            ZipEntry arscOut = outZf.getEntry("resources.arsc");
+            assertNotNull(arscOut);
+            assertEquals("STORED resources.arsc compression method must be preserved", ZipEntry.STORED, arscOut.getMethod());
+            ZipEntry idxOut = outZf.getEntry("assets/index.html");
+            assertNotNull(idxOut);
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream is = outZf.getInputStream(idxOut)) {
+                byte[] b = new byte[1024]; int n;
+                while ((n = is.read(b)) > 0) baos.write(b, 0, n);
+            }
+            assertEquals("<h1>v2-instant</h1>", new String(baos.toByteArray(), StandardCharsets.UTF_8));
+        }
+
+        // Edit Main.java -> non-asset fingerprint changes -> MUST miss & fall back to Turbo Incremental Gradle!
+        ProjectManagerAndScaffolder.writeText(srcJava, "package com.demo; class Main { int x = 1; }");
+        String fpNonAsset3 = TurboBuildAccelerator.computeNonAssetFingerprint(projDir);
+        assertFalse(fpNonAsset1.equals(fpNonAsset3));
+        TurboBuildAccelerator.HotRepackageResult missRes = TurboBuildAccelerator.tryAssetOnlyHotRepackage(
+            metaDir, "proj_hot", projDir, fpNonAsset3, fpAssets2, new File(mTempRoot, "hot_work2"), mockSigner, noopLog);
+        assertFalse("Code change must fall through to Turbo Incremental Gradle", missRes.hit);
+    }
+
+    @Test
+    public void test42_fix76AgpIdeRedirectApkHarvestAndConfigCacheMemory() throws Exception {
+        // 1. Simulate AGP 8.x IDE-injected ABI/API build output under app/build/intermediates/apk/debug/
+        //    with app/build/intermediates/apk_ide_redirect_file/debug/createDebugApkListingFileRedirect/redirect.txt
+        File projDir = new File(mTempRoot, "agp_redirect_proj");
+        File intApkDir = new File(projDir, "app/build/intermediates/apk/debug");
+        File redirectDir = new File(projDir, "app/build/intermediates/apk_ide_redirect_file/debug/createDebugApkListingFileRedirect");
+        intApkDir.mkdirs();
+        redirectDir.mkdirs();
+
+        File apkFile = createValidSyntheticApk(intApkDir, "app-arm64-v8a-debug.apk");
+        ProjectManagerAndScaffolder.writeText(new File(intApkDir, "output-metadata.json"),
+            "{\"version\":3,\"elements\":[{\"type\":\"SINGLE\",\"outputFile\":\"app-arm64-v8a-debug.apk\"}]}");
+        ProjectManagerAndScaffolder.writeText(new File(redirectDir, "redirect.txt"),
+            "#- File Locator -\nlistingFile=../../../apk/debug/output-metadata.json\n");
+
+        File resolved = TurboBuildAccelerator.resolveAgpRedirectedApk(projDir, "debug");
+        assertNotNull("Expected AGP redirect.txt -> output-metadata.json to resolve intermediates APK", resolved);
+        assertEquals(apkFile.getCanonicalPath(), resolved.getCanonicalPath());
+
+        // LiveAppPreviewManager must also discover intermediates/apk/debug APKs
+        File lpFound = LiveAppPreviewManager.findNewestDebugApkOnDisk(projDir);
+        assertNotNull(lpFound);
+        assertEquals(apkFile.getCanonicalPath(), lpFound.getCanonicalPath());
+
+        // 2. Verify configuration-cache failure detection on "Configuration cache entry stored with 1 problem."
+        assertTrue(TurboBuildAccelerator.isConfigurationCacheFailure("Configuration cache entry stored with 1 problem."));
+
+        // 3. Verify per-project config-cache incompatibility cache & auto-invalidation when build.gradle changes
+        File appBuildGradle = new File(projDir, "app/build.gradle");
+        ProjectManagerAndScaffolder.writeText(appBuildGradle, "// v1\n");
+        File metaDir = new File(mTempRoot, "cc_meta");
+        assertFalse(TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(metaDir, "proj_cc", projDir));
+        TurboBuildAccelerator.markProjectConfigCacheIncompatible(metaDir, "proj_cc", projDir);
+        assertTrue(TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(metaDir, "proj_cc", projDir));
+
+        // Modifying app/build.gradle must invalidate the remembered incompatibility so CC can be retried
+        ProjectManagerAndScaffolder.writeText(appBuildGradle, "// v2 fixed configuration cache compatibility\n");
+        assertFalse(TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(metaDir, "proj_cc", projDir));
     }
 }

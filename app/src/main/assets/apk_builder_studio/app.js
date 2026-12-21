@@ -80,7 +80,12 @@ const State = {
   ghPushPollTimer: null,
   resources: [],
   downloads: [],
-  cacheStats: {}
+  cacheStats: {},
+  prootData: null,
+  prootFilter: "all",
+  prootSearch: "",
+  prootTargetAppDistro: "",
+  prootAutoOpenX11OnSuccess: false
 };
 
 async function api(method, path, body, timeoutMs = 0) {
@@ -202,6 +207,7 @@ const UI = {
     const titles = {
       dashboard: "Dashboard", projects: "Projects", preview: "Live Real App Preview",
       editor: "Code Editor", build: "Build Center", resources: "Resource Manager",
+      proot: "Linux PRoot Distros",
       exports: "Keystores and Signing", templates: "Templates", ai: "AI Assistant", settings: "Settings"
     };
     document.getElementById("pageTitle").textContent = titles[view] || "Studio";
@@ -224,6 +230,7 @@ const UI = {
     if (view === "editor") loadFileExplorer();
     if (view === "build") loadBuildCenter();
     if (view === "resources") loadResourceManager();
+    if (view === "proot") loadProotManager();
     if (view === "exports") loadKeystoresAndSigning();
     if (view === "templates") loadTemplates();
     if (view === "ai") {
@@ -428,6 +435,14 @@ function connectSse() {
       if (State.aiSessionId && d.session_id === State.aiSessionId) {
         handleLiveAiAgentEvent(d);
       }
+    });
+    es.addEventListener("proot_log", (e) => {
+      const d = JSON.parse(e.data);
+      appendProotConsoleLine(d.line || "");
+    });
+    es.addEventListener("proot_state", (e) => {
+      const d = JSON.parse(e.data);
+      handleProotTaskStateEvent(d);
     });
     es.onerror = () => {
       document.getElementById("sseBadge").textContent = "Reconnecting...";
@@ -1858,11 +1873,61 @@ function requestUnrestrictedBackgroundBuilds() {
 window.syncActiveBackgroundBuild = syncActiveBackgroundBuild;
 window.refreshBackgroundProtectionUi = refreshBackgroundProtectionUi;
 
+async function refreshTurboBuildStatusUi() {
+  try {
+    const r = await api("GET", "/api/builds/active");
+    if (!r || !r.ok) return;
+    const tc = r.turbo_config || {};
+    const daemonOn = !!r.gradle_daemon_running;
+    const chkDaemon = document.getElementById("chkTurboWarmDaemon");
+    const chkHot = document.getElementById("chkTurboHotAssets");
+    if (chkDaemon) chkDaemon.checked = tc.warm_daemon !== false;
+    if (chkHot) chkHot.checked = tc.asset_hot_repackage !== false;
+    const turboPill = document.getElementById("buildTurboPill");
+    if (turboPill) {
+      const hotTag = tc.asset_hot_repackage !== false ? " · 1s Hot Assets" : "";
+      turboPill.textContent = tc.warm_daemon !== false ? `⚡ Turbo Gradle${hotTag}` : `Gradle Safe Mode${hotTag}`;
+      turboPill.className = "pill mono " + (tc.warm_daemon !== false ? "pill-green" : "pill-blue");
+    }
+    const daemonPill = document.getElementById("buildDaemonPill");
+    if (daemonPill) {
+      daemonPill.textContent = daemonOn ? "🔥 Daemon Warm" : "Daemon Idle";
+      daemonPill.className = "pill mono " + (daemonOn ? "pill-green" : "pill-muted");
+    }
+  } catch (ignored) {
+  }
+}
+
+async function saveQuickTurboToggles() {
+  const warmDaemon = !!(document.getElementById("chkTurboWarmDaemon") && document.getElementById("chkTurboWarmDaemon").checked);
+  const hotAssets = !!(document.getElementById("chkTurboHotAssets") && document.getElementById("chkTurboHotAssets").checked);
+  const r = await api("POST", "/api/settings", {
+    turbo_warm_daemon: warmDaemon,
+    turbo_parallel: true,
+    turbo_config_cache: warmDaemon,
+    turbo_debug_device_filter: true,
+    turbo_asset_hot_repackage: hotAssets
+  });
+  if (r && r.ok) {
+    toast(warmDaemon ? "Turbo Incremental Gradle enabled" : "Low-RAM --no-daemon mode enabled");
+    refreshTurboBuildStatusUi();
+  }
+}
+
+async function stopWarmGradleDaemon() {
+  const p = getActiveProject();
+  toast("Stopping warm Gradle daemon(s)...");
+  const r = await api("POST", "/api/builds/stop-daemon", { project_id: p ? p.id : "" });
+  toast(r && r.ok ? (r.message || "Gradle daemon stopped") : ((r && r.error) || "Could not stop daemon"));
+  refreshTurboBuildStatusUi();
+}
+
 async function loadBuildCenter() {
   const p = getActiveProject();
   const lbl = document.getElementById("buildProjectLabel");
   if (lbl) lbl.textContent = p ? (p.name + " · " + p.package_name) : "No project selected";
   refreshBackgroundProtectionUi();
+  refreshTurboBuildStatusUi();
   await loadBuildHistory();
   const hasRunning = await syncActiveBackgroundBuild(false);
   if (p && !hasRunning) await analyzeRequirementsOnly();
@@ -2546,6 +2611,344 @@ async function removeResource(id) {
 }
 
 // ============================================================================
+// 6B. LINUX PROOT DISTRO MANAGER & EMBEDDED TERMUX:X11 DESKTOP
+// ============================================================================
+function fmtRelativeTime(ms) {
+  if (!ms || ms <= 0) return "";
+  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diff < 60) return "Used just now";
+  if (diff < 3600) return `Used ${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `Used ${Math.floor(diff / 3600)}h ago`;
+  return `Used ${Math.floor(diff / 86400)}d ago`;
+}
+
+function appendProotConsoleLine(line) {
+  const pre = document.getElementById("prootConsolePre");
+  if (!pre || !line) return;
+  if (pre.textContent.startsWith("Select a modified distro preset")) pre.textContent = "";
+  pre.textContent += (pre.textContent ? "\n" : "") + line;
+  const lines = pre.textContent.split("\n");
+  if (lines.length > 400) pre.textContent = lines.slice(-400).join("\n");
+  pre.scrollTop = pre.scrollHeight;
+}
+
+function updateProotTaskPill(running, taskName, stateLabel) {
+  const pill = document.getElementById("prootTaskStatusPill");
+  const cancelBtn = document.getElementById("btnProotCancelTask");
+  if (pill) {
+    if (running) {
+      pill.textContent = taskName || "Running...";
+      pill.className = "pill pill-amber mono";
+    } else if (stateLabel === "SUCCESS") {
+      pill.textContent = "Ready ✓";
+      pill.className = "pill pill-green mono";
+    } else if (stateLabel === "FAILED") {
+      pill.textContent = "Failed";
+      pill.className = "pill pill-red mono";
+    } else {
+      pill.textContent = "Idle";
+      pill.className = "pill pill-muted mono";
+    }
+  }
+  if (cancelBtn) cancelBtn.style.display = running ? "inline-flex" : "none";
+}
+
+function handleProotTaskStateEvent(d) {
+  if (!d) return;
+  const running = d.state === "RUNNING";
+  updateProotTaskPill(running, d.task_name || "", d.state);
+  if (d.state === "SUCCESS") {
+    toast(`${d.task_name || "PRoot task"} completed!`);
+    if (State.prootAutoOpenX11OnSuccess) {
+      State.prootAutoOpenX11OnSuccess = false;
+      openEmbeddedX11Display();
+    }
+    if (State.view === "proot") loadProotManager(true);
+  } else if (d.state === "FAILED") {
+    State.prootAutoOpenX11OnSuccess = false;
+    toast(`${d.task_name || "PRoot task"} failed: ${d.detail || "check console"}`);
+    if (State.view === "proot") loadProotManager(true);
+  }
+}
+
+function openEmbeddedX11Display() {
+  if (window.AndroidApkBuilder && typeof window.AndroidApkBuilder.openEmbeddedX11 === "function") {
+    window.AndroidApkBuilder.openEmbeddedX11();
+  } else {
+    toast("Embedded Termux:X11 display requires running inside the Android APK.");
+  }
+}
+
+function openProotInteractiveShell(alias) {
+  if (!alias) return;
+  if (window.AndroidApkBuilder && typeof window.AndroidApkBuilder.openProotShell === "function") {
+    window.AndroidApkBuilder.openProotShell(alias);
+  } else {
+    toast(`Run in Termux: proot-distro login ${alias} --shared-tmp`);
+  }
+}
+
+async function loadProotManager(silent = false) {
+  const qs = State.prootTargetAppDistro ? `?target_distro=${encodeURIComponent(State.prootTargetAppDistro)}` : "";
+  const [data, logsRes] = await Promise.all([
+    api("GET", "/api/proot/distros" + qs),
+    silent ? Promise.resolve(null) : api("GET", "/api/proot/logs")
+  ]);
+  if (!data || !data.ok) {
+    if (!silent) toast((data && data.error) || "Could not load PRoot Distro Manager");
+    return;
+  }
+  State.prootData = data;
+  State.prootTargetAppDistro = data.target_app_distro || "";
+  renderProotStatusBar(data.status || {});
+  renderProotDistrosAndApps(data);
+  renderProotBackups(data.backups || []);
+
+  if (logsRes && logsRes.ok && logsRes.logs && logsRes.logs.trim()) {
+    const pre = document.getElementById("prootConsolePre");
+    if (pre) {
+      pre.textContent = logsRes.logs.trim();
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }
+}
+
+function renderProotStatusBar(st) {
+  const toolPill = document.getElementById("prootToolPill");
+  if (toolPill) {
+    if (st.proot_distro_installed) {
+      toolPill.textContent = st.proot_distro_version || "proot-distro Ready ✓";
+      toolPill.className = "pill pill-green mono";
+    } else {
+      toolPill.textContent = "proot-distro Not Installed";
+      toolPill.className = "pill pill-amber mono";
+    }
+  }
+  const x11Pill = document.getElementById("prootX11Pill");
+  if (x11Pill) {
+    x11Pill.textContent = st.x11_running ? "X11 :0 Live ●" : "X11 :0 Off";
+    x11Pill.className = "pill mono " + (st.x11_running ? "pill-green" : "pill-muted");
+  }
+  const audioPill = document.getElementById("prootAudioPill");
+  if (audioPill) {
+    audioPill.textContent = st.pulseaudio_running ? "PulseAudio On" : "Audio Off";
+    audioPill.className = "pill mono " + (st.pulseaudio_running ? "pill-blue" : "pill-muted");
+  }
+  const virglPill = document.getElementById("prootVirglPill");
+  if (virglPill) {
+    virglPill.textContent = st.virgl_running ? "VirGL On" : "VirGL Off";
+    virglPill.className = "pill mono " + (st.virgl_running ? "pill-blue" : "pill-muted");
+  }
+  const kaPill = document.getElementById("prootKeepAlivePill");
+  if (kaPill) {
+    kaPill.textContent = st.x11_keepalive_active ? "🛡 Keep-Alive On" : (st.battery_unrestricted ? "Battery Unrestricted ✓" : "⚠ Battery Restricted");
+    kaPill.className = "pill mono " + (st.x11_keepalive_active ? "pill-green" : (st.battery_unrestricted ? "pill-blue" : "pill-amber"));
+  }
+  const unresBtn = document.getElementById("btnProotAllowUnrestricted");
+  if (unresBtn) {
+    unresBtn.style.display = st.battery_unrestricted ? "none" : "inline-flex";
+  }
+  const sub = document.getElementById("prootStorageSub");
+  if (sub) {
+    const freeStr = st.free_bytes ? `Free storage: ${fmtBytes(st.free_bytes)} · ` : "";
+    sub.textContent = `${freeStr}Embedded Termux:X11 (:lorie) · Rootless ARM64 Containers`;
+  }
+  const deSel = document.getElementById("prootDesktopSelect");
+  if (deSel && st.preferred_desktop && !deSel._userTouched) deSel.value = st.preferred_desktop;
+  const gpuSel = document.getElementById("prootGpuSelect");
+  if (gpuSel && st.preferred_gpu && !gpuSel._userTouched) gpuSel.value = st.preferred_gpu;
+  updateProotTaskPill(!!st.task_running, st.task_name || "", "");
+}
+
+function renderProotDistrosAndApps(data) {
+  const filter = State.prootFilter || "all";
+  const q = (State.prootSearch || "").trim().toLowerCase();
+  const distros = data.distros || [];
+  const installedDistros = distros.filter(d => d.installed);
+
+  const countPill = document.getElementById("prootInstalledCountPill");
+  if (countPill) countPill.textContent = `${installedDistros.length} installed`;
+
+  const distrosSec = document.getElementById("prootDistrosSection");
+  const appsSec = document.getElementById("prootAppsSection");
+  if (distrosSec) distrosSec.style.display = filter === "apps" ? "none" : "block";
+  if (appsSec) appsSec.style.display = (filter === "installed" || filter === "presets") ? "none" : "block";
+
+  const filteredDistros = distros.filter(d => {
+    if (filter === "installed" && !d.installed) return false;
+    if (filter === "presets" && d.custom) return false;
+    if (!q) return true;
+    return (d.display_name || "").toLowerCase().includes(q)
+      || (d.alias || "").toLowerCase().includes(q)
+      || (d.tag || "").toLowerCase().includes(q)
+      || (d.summary || "").toLowerCase().includes(q);
+  });
+
+  const listEl = document.getElementById("prootDistrosList");
+  if (listEl) {
+    listEl.innerHTML = filteredDistros.length ? filteredDistros.map(d => {
+      const sizeStr = d.installed && d.size_bytes > 0 ? fmtBytes(d.size_bytes) : (d.approx_size || "");
+      const usedStr = d.installed ? fmtRelativeTime(d.last_used_at) : "";
+      const deBadge = d.desktop_installed
+        ? `<span class="pill pill-green mono">🖥 ${esc(String(d.detected_desktop || "desktop").toUpperCase())}</span>`
+        : (d.installed ? `<span class="pill pill-muted mono">CLI Only</span>` : `<span class="pill pill-blue mono">${esc(d.tag || "Preset")}</span>`);
+      const instBadge = d.installed
+        ? `<span class="pill pill-green mono">Installed ✓</span>`
+        : `<span class="pill pill-muted mono">${esc(d.oci_image || d.alias)}</span>`;
+      const actions = d.installed
+        ? `<button type="button" class="btn btn-primary btn-xs" onclick="prootLaunchDesktop('${esc(d.alias)}')">🖥 Launch X11</button>
+           <button type="button" class="btn btn-secondary btn-xs" onclick="openProotInteractiveShell('${esc(d.alias)}')">⌘ Shell</button>
+           <button type="button" class="btn btn-ghost btn-xs" onclick="prootSetupDesktop('${esc(d.alias)}')">⚙ Setup DE</button>
+           <button type="button" class="btn btn-ghost btn-xs" onclick="prootBackupDistro('${esc(d.alias)}')">💾 Backup</button>
+           <button type="button" class="btn btn-ghost btn-xs" onclick="prootResetDistro('${esc(d.alias)}')">🔄 Reset</button>
+           <button type="button" class="btn btn-danger btn-xs" onclick="prootRemoveDistro('${esc(d.alias)}')">🗑 Remove</button>`
+        : `<button type="button" class="btn btn-primary btn-xs" onclick="prootInstallPreset('${esc(d.alias)}', true)">⬇ Install + Desktop</button>
+           <button type="button" class="btn btn-secondary btn-xs" onclick="prootInstallPreset('${esc(d.alias)}', false)">⬇ Base CLI Only</button>`;
+      return `
+        <div class="proot-distro-row ${d.installed ? "installed" : ""}">
+          <div class="proot-distro-head">
+            <div>
+              <div class="toolbar-row" style="gap:6px;flex-wrap:wrap">
+                <strong>${esc(d.display_name)}</strong>
+                ${instBadge}
+                ${deBadge}
+                ${sizeStr ? `<span class="muted mono" style="font-size:11px">${esc(sizeStr)}</span>` : ""}
+                ${usedStr ? `<span class="muted mono" style="font-size:11px">· ${esc(usedStr)}</span>` : ""}
+              </div>
+              <div class="muted mt-8" style="font-size:12px">${esc(d.summary || "")}</div>
+            </div>
+            <div class="proot-distro-actions">${actions}</div>
+          </div>
+        </div>`;
+    }).join("") : `<div class="muted">No matching PRoot distros found.</div>`;
+  }
+
+  // Target distro selector for 1-Tap Desktop Apps
+  const targetSel = document.getElementById("prootAppTargetSelect");
+  if (targetSel) {
+    if (installedDistros.length) {
+      targetSel.innerHTML = installedDistros.map(d =>
+        `<option value="${esc(d.alias)}" ${d.alias === State.prootTargetAppDistro ? "selected" : ""}>${esc(d.display_name)} (${esc(d.alias)})</option>`
+      ).join("");
+    } else {
+      targetSel.innerHTML = `<option value="">Install a distro first</option>`;
+    }
+  }
+
+  // 1-Tap Desktop Apps Grid
+  const appsGrid = document.getElementById("prootAppsGrid");
+  if (appsGrid) {
+    const apps = (data.desktop_apps || []).filter(a => {
+      if (!q) return true;
+      return (a.name || "").toLowerCase().includes(q)
+        || (a.category || "").toLowerCase().includes(q)
+        || (a.description || "").toLowerCase().includes(q);
+    });
+    appsGrid.innerHTML = apps.length ? apps.map(a => {
+      const badge = a.installed
+        ? `<span class="pill pill-green mono" style="font-size:10px">Installed ✓</span>`
+        : `<span class="pill pill-blue mono" style="font-size:10px">1-Tap</span>`;
+      const lu = fmtRelativeTime(a.last_used_at);
+      return `
+        <button type="button" class="proot-app-tile ${a.installed ? "installed" : ""}" title="${esc(a.description || a.name)}" onclick="prootInstallDesktopApp('${esc(a.id)}', '${esc(a.name)}', ${a.installed ? "true" : "false"})">
+          <div class="proot-app-icon">${esc(a.icon || "📦")}</div>
+          <div class="proot-app-name">${esc(a.name)}</div>
+          <div class="proot-app-cat">${esc(lu || a.category || "App")}</div>
+          ${badge}
+        </button>`;
+    }).join("") : `<div class="muted">No matching desktop apps.</div>`;
+  }
+}
+
+function renderProotBackups(backups) {
+  const el = document.getElementById("prootBackupsList");
+  if (!el) return;
+  el.innerHTML = backups.length ? backups.map(b => `
+    <div class="list-row">
+      <div>
+        <strong class="mono" style="font-size:12px">${esc(b.name)}</strong>
+        <div class="muted mono" style="font-size:11px">${fmtBytes(b.size_bytes || 0)} · ${fmtTime(b.modified_at)}</div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-xs" onclick="prootRestoreBackup('${esc(b.name)}')">↺ Restore</button>
+    </div>`).join("") : `<div class="muted">No container backups yet. Tap 💾 Backup on any installed distro.</div>`;
+}
+
+async function prootBootstrapTools() {
+  const r = await api("POST", "/api/proot/bootstrap", {});
+  toast(r.ok ? "Installing/upgrading proot-distro + PulseAudio + VirGL..." : (r.error || "Failed to start bootstrap"));
+}
+
+async function prootInstallPreset(alias, withDesktop) {
+  const de = (document.getElementById("prootDesktopSelect") && document.getElementById("prootDesktopSelect").value) || "xfce";
+  const r = await api("POST", "/api/proot/install", { alias, setup_desktop: !!withDesktop, desktop: de });
+  toast(r.ok ? `Installing ${alias}${withDesktop ? (" + " + de.toUpperCase()) : ""}...` : (r.error || "Install failed"));
+}
+
+async function prootInstallCustomOci() {
+  const img = (document.getElementById("prootCustomOciInput").value || "").trim();
+  const customName = (document.getElementById("prootCustomNameInput").value || "").trim();
+  if (!img) return toast("Enter an OCI image tag (e.g. ubuntu:26.04 or debian:trixie)");
+  const de = (document.getElementById("prootDesktopSelect") && document.getElementById("prootDesktopSelect").value) || "xfce";
+  const r = await api("POST", "/api/proot/install", { image: img, custom_name: customName, setup_desktop: false, desktop: de });
+  toast(r.ok ? `Installing custom image ${img}...` : (r.error || "Custom install failed"));
+}
+
+async function prootSetupDesktop(alias) {
+  const de = (document.getElementById("prootDesktopSelect") && document.getElementById("prootDesktopSelect").value) || "xfce";
+  const r = await api("POST", "/api/proot/desktop/setup", { alias, desktop: de });
+  toast(r.ok ? `Setting up ${de.toUpperCase()} desktop in ${alias}...` : (r.error || "Desktop setup failed"));
+}
+
+async function prootLaunchDesktop(alias) {
+  const de = (document.getElementById("prootDesktopSelect") && document.getElementById("prootDesktopSelect").value) || "xfce";
+  const gpu = (document.getElementById("prootGpuSelect") && document.getElementById("prootGpuSelect").value) || "software";
+  const audio = !!(document.getElementById("prootAudioCheck") && document.getElementById("prootAudioCheck").checked);
+  State.prootAutoOpenX11OnSuccess = true;
+  const r = await api("POST", "/api/proot/desktop/launch", { alias, desktop: de, gpu, audio });
+  if (!r.ok) {
+    State.prootAutoOpenX11OnSuccess = false;
+    return toast(r.error || "Desktop launch failed");
+  }
+  toast(`Launching ${alias} (${de.toUpperCase()} · ${gpu}) on embedded X11...`);
+}
+
+async function prootStopX11Daemons() {
+  const r = await api("POST", "/api/proot/desktop/stop", {});
+  toast(r.ok ? "Stopping embedded X11, VirGL & PulseAudio daemons..." : (r.error || "Stop failed"));
+}
+
+async function prootInstallDesktopApp(appId, appName, alreadyInstalled) {
+  const target = (document.getElementById("prootAppTargetSelect") && document.getElementById("prootAppTargetSelect").value) || State.prootTargetAppDistro;
+  if (!target) return toast("Install a PRoot Linux distro first before installing desktop apps.");
+  if (alreadyInstalled && !confirm(`${appName} is already installed in ${target}. Reinstall / repair it?`)) return;
+  const r = await api("POST", "/api/proot/apps/install", { alias: target, app_id: appId });
+  toast(r.ok ? `Installing ${appName} into ${target}...` : (r.error || "App install failed"));
+}
+
+async function prootBackupDistro(alias) {
+  const r = await api("POST", "/api/proot/backup", { alias });
+  toast(r.ok ? `Backing up ${alias} to $HOME/proot-backups...` : (r.error || "Backup failed"));
+}
+
+async function prootRestoreBackup(name) {
+  if (!confirm(`Restore PRoot container from backup "${name}"?`)) return;
+  const r = await api("POST", "/api/proot/restore", { backup: name });
+  toast(r.ok ? `Restoring ${name}...` : (r.error || "Restore failed"));
+}
+
+async function prootResetDistro(alias) {
+  if (!confirm(`Reset (clean reinstall) PRoot container "${alias}"? Existing files inside the container will be wiped.`)) return;
+  const r = await api("POST", "/api/proot/reset", { alias });
+  toast(r.ok ? `Resetting ${alias}...` : (r.error || "Reset failed"));
+}
+
+async function prootRemoveDistro(alias) {
+  if (!confirm(`Permanently remove PRoot container "${alias}" and its rootfs?`)) return;
+  const r = await api("DELETE", `/api/proot/${encodeURIComponent(alias)}`);
+  toast(r.ok ? `Removing ${alias}...` : (r.error || "Remove failed"));
+}
+
+// ============================================================================
 // 7. KEYSTORES AND SIGNING & BUILT ARTIFACT ACTIONS
 // ============================================================================
 async function loadKeystoresAndSigning() {
@@ -2857,6 +3260,8 @@ async function loadSettings() {
   document.getElementById("setMaxCacheMb").value = r.max_cache_mb || 8192;
   document.getElementById("setBuildTimeout").value = r.build_timeout_sec || 1800;
   document.getElementById("setPreferOffline").value = String(!!r.prefer_offline);
+  document.getElementById("setTurboWarmDaemon").value = String(r.turbo_warm_daemon !== false);
+  document.getElementById("setTurboHotAssets").value = String(r.turbo_asset_hot_repackage !== false);
   document.getElementById("setGeminiModel").value = r.gemini_model || "gemini-2.5-flash";
   document.getElementById("setEnvInfo").textContent =
     `Global Cache Dir: ${r.cache_root}\nProjects Root: ${r.projects_root}\nGemini API Key Configured: ${r.has_gemini_api_key ? "Yes" : "No"}`;
@@ -3609,6 +4014,9 @@ function handleLiveAiAgentEvent(ev) {
       updateAiAgentRunControls("AWAITING_APPROVAL", "Approval required");
     } else if (ev.kind === "tool_start") {
       updateAiAgentRunControls("RUNNING", ev.summary || ev.tool);
+    }
+    if (ev.kind === "tool_result" && String(ev.tool || "").startsWith("proot_") && State.view === "proot") {
+      loadProotManager(true);
     }
     renderAiChatThread();
   }
@@ -4846,6 +5254,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Build Center
   document.getElementById("btnAnalyzeReqs").onclick = analyzeRequirementsOnly;
   document.getElementById("btnStartBuild").onclick = () => startBuild(false);
+  document.getElementById("btnStopGradleDaemon").onclick = stopWarmGradleDaemon;
+  document.getElementById("chkTurboWarmDaemon").onchange = saveQuickTurboToggles;
+  document.getElementById("chkTurboHotAssets").onchange = saveQuickTurboToggles;
   document.getElementById("btnRetryWithGradle").onclick = () => {
     const modeSel = document.getElementById("buildExecModeSelect");
     if (modeSel) modeSel.value = "gradle";
@@ -4955,6 +5366,48 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadResourceManager();
   };
 
+  // PRoot Linux Distro Manager Event Wiring
+  document.getElementById("btnProotOpenX11").onclick = openEmbeddedX11Display;
+  document.getElementById("btnProotBootstrap").onclick = prootBootstrapTools;
+  document.getElementById("btnProotStopX11").onclick = prootStopX11Daemons;
+  document.getElementById("btnProotRefresh").onclick = () => { loadProotManager(false); toast("PRoot status refreshed"); };
+  document.getElementById("btnProotInstallCustom").onclick = prootInstallCustomOci;
+  document.getElementById("btnProotAllowUnrestricted").onclick = requestUnrestrictedBackgroundBuilds;
+  document.getElementById("btnProotCopyPhantomFix").onclick = function () {
+    copyTextToClipboard(
+      "adb shell \"/system/bin/device_config set_sync_disabled_for_tests persistent; /system/bin/device_config put activity_manager max_phantom_processes 2147483647\"",
+      "ADB Phantom Process fix", this
+    );
+  };
+  document.querySelectorAll("[data-proot-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      State.prootFilter = btn.dataset.prootFilter || "all";
+      document.querySelectorAll("[data-proot-filter]").forEach(b => b.classList.toggle("active", b === btn));
+      if (State.prootData) renderProotDistrosAndApps(State.prootData);
+    });
+  });
+  document.getElementById("prootSearchInput").addEventListener("input", (e) => {
+    State.prootSearch = e.target.value || "";
+    if (State.prootData) renderProotDistrosAndApps(State.prootData);
+  });
+  document.getElementById("prootDesktopSelect").onchange = function () { this._userTouched = true; };
+  document.getElementById("prootGpuSelect").onchange = function () { this._userTouched = true; };
+  document.getElementById("prootAppTargetSelect").onchange = (e) => {
+    State.prootTargetAppDistro = e.target.value || "";
+    loadProotManager(true);
+  };
+  document.getElementById("btnProotCancelTask").onclick = async () => {
+    await api("POST", "/api/proot/cancel", {});
+    toast("Cancelled active PRoot task");
+  };
+  document.getElementById("btnProotCopyLogs").onclick = function () {
+    copyTextToClipboard(document.getElementById("prootConsolePre").textContent || "", "PRoot logs", this);
+  };
+  document.getElementById("btnProotClearLogs").onclick = async () => {
+    await api("POST", "/api/proot/logs/clear", {});
+    document.getElementById("prootConsolePre").textContent = "Logs cleared.";
+  };
+
   // Keystores and Signing
   document.getElementById("btnRefreshSigning").onclick = loadKeystoresAndSigning;
   document.getElementById("btnGenerateKeystore").onclick = async () => {
@@ -5051,6 +5504,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnAiQuickVerifyGradle").onclick = () => {
     sendAiAgentMessage("Run Gradle verification on the active project, diagnose any failures, fix them directly in the project files, and re-verify until it passes.");
   };
+  document.getElementById("btnAiQuickProotStatus").onclick = () => {
+    sendAiAgentMessage("Use proot_list_distros to inspect installed PRoot Linux containers, embedded X11/PulseAudio/VirGL daemon status, and available 1-tap desktop apps, then summarize what is ready or suggest next steps.");
+  };
   document.getElementById("btnAiRunAgent").onclick = () => sendAiAgentMessage();
   document.getElementById("aiAgentPrompt").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -5118,6 +5574,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnAiFloatLoadBuildErr").onclick = () => document.getElementById("btnAiLoadLatestBuildErr").click();
   document.getElementById("btnAiFloatFixMissing").onclick = () => document.getElementById("btnAiQuickFixMissing").click();
   document.getElementById("btnAiFloatVerify").onclick = () => document.getElementById("btnAiQuickVerifyGradle").click();
+  document.getElementById("btnAiFloatProot").onclick = () => document.getElementById("btnAiQuickProotStatus").click();
   document.getElementById("btnAiFloatSend").onclick = () => sendAiAgentMessage(undefined, undefined, "aiFloatPrompt");
   document.getElementById("aiFloatPrompt").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -5320,6 +5777,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       max_cache_mb: Number(document.getElementById("setMaxCacheMb").value || 8192),
       build_timeout_sec: Number(document.getElementById("setBuildTimeout").value || 1800),
       prefer_offline: document.getElementById("setPreferOffline").value === "true",
+      turbo_warm_daemon: document.getElementById("setTurboWarmDaemon").value === "true",
+      turbo_config_cache: document.getElementById("setTurboWarmDaemon").value === "true",
+      turbo_asset_hot_repackage: document.getElementById("setTurboHotAssets").value === "true",
       gemini_model: document.getElementById("setGeminiModel").value,
       gemini_api_key: document.getElementById("setGeminiKey").value
     });

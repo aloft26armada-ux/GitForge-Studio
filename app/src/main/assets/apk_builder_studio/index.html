@@ -40,8 +40,11 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button class="btn btn-ghost btn-sm" id="btnOpenTerminal">⌘ Termux Shell</button>
-        <button class="btn btn-ghost btn-sm" id="btnThemeToggle">☀/☾ Theme</button>
+        <button type="button" class="btn btn-ghost btn-sm sidebar-footer-proot" data-view="proot"><span>🐧</span> PRoot Linux</button>
+        <div class="sidebar-footer-row">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnOpenTerminal">⌘ Termux Shell</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnThemeToggle">☀/☾ Theme</button>
+        </div>
       </div>
     </aside>
 
@@ -573,7 +576,14 @@
               </select>
               <button type="button" class="btn btn-primary btn-sm" id="btnStartBuild">▶ Build</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btnAnalyzeReqs" title="Re-check build requirements">↻ Check</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnStopGradleDaemon" title="Stop warm Gradle daemon to free RAM">🧹 Daemon</button>
               <button type="button" class="btn btn-danger btn-sm" id="btnCancelBuild" style="display:none">■ Stop</button>
+            </div>
+            <div class="toolbar-row mt-8" id="buildTurboStrip" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <span class="pill pill-green mono" id="buildTurboPill">⚡ Turbo Gradle On</span>
+              <span class="pill pill-muted mono" id="buildDaemonPill">Daemon Idle</span>
+              <label class="proot-audio-toggle"><input type="checkbox" id="chkTurboWarmDaemon" checked /> <span>Warm Daemon</span></label>
+              <label class="proot-audio-toggle"><input type="checkbox" id="chkTurboHotAssets" checked /> <span>1s Asset Hot-Repackage</span></label>
             </div>
 
             <div class="build-status-strip">
@@ -744,6 +754,132 @@
           </div>
         </section>
 
+        <!-- 6B. LINUX PROOT DISTRO MANAGER & EMBEDDED TERMUX:X11 DESKTOP -->
+        <section class="view" id="view-proot">
+          <!-- Embedded X11 & PRoot Live Runtime Bar -->
+          <div class="gh-unified-bar" id="prootRuntimeBar">
+            <div class="gh-unified-top">
+              <div>
+                <div class="toolbar-row" style="gap:6px">
+                  <strong>🐧 PRoot Linux Distro Manager</strong>
+                  <span class="pill pill-muted mono" id="prootToolPill">Checking proot-distro...</span>
+                  <span class="pill pill-muted mono" id="prootX11Pill">X11 :0 Off</span>
+                  <span class="pill pill-muted mono" id="prootAudioPill">Audio Off</span>
+                  <span class="pill pill-muted mono" id="prootVirglPill">VirGL Off</span>
+                  <span class="pill pill-muted mono" id="prootKeepAlivePill">Keep-Alive Off</span>
+                </div>
+                <div class="muted mono mt-8" id="prootStorageSub" style="font-size:11.5px">Embedded Termux:X11 (:lorie) · Rootless ARM64 Containers</div>
+              </div>
+              <div class="toolbar-row" style="gap:6px">
+                <button type="button" class="btn btn-primary btn-sm" id="btnProotOpenX11">🖥 Open X11 Display</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnProotBootstrap">⬇ Setup PRoot</button>
+                <button type="button" class="btn btn-danger btn-sm" id="btnProotStopX11">■ Stop X11</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnProotRefresh">↻</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Android 12+ Phantom Process Guard Tip -->
+          <div class="banner mt-12" id="prootPhantomBanner">
+            <div class="toolbar-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="font-size:12px">
+                <strong>🛡 Android 12+ Phantom Process Guard:</strong> If Android kills PRoot with <code>Signal 9</code>, run this once over ADB:
+                <code class="mono" style="font-size:11px">device_config put activity_manager max_phantom_processes 2147483647</code>
+              </div>
+              <div class="toolbar-row" style="gap:6px">
+                <button type="button" class="btn btn-secondary btn-xs" id="btnProotAllowUnrestricted">⚡ Allow Unrestricted Battery</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnProotCopyPhantomFix">📋 Copy ADB Fix</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Filter Chips, Desktop/GPU Selectors & Custom OCI Installer -->
+          <div class="card mt-12">
+            <div class="toolbar-row" style="gap:6px;flex-wrap:wrap;justify-content:space-between">
+              <div class="toolbar-row" style="gap:6px;flex-wrap:wrap" id="prootFilterChips">
+                <button type="button" class="btn btn-secondary btn-xs proot-chip active" data-proot-filter="all">All</button>
+                <button type="button" class="btn btn-ghost btn-xs proot-chip" data-proot-filter="installed">Installed</button>
+                <button type="button" class="btn btn-ghost btn-xs proot-chip" data-proot-filter="presets">Modified Presets</button>
+                <button type="button" class="btn btn-ghost btn-xs proot-chip" data-proot-filter="apps">1-Tap Desktop Apps</button>
+              </div>
+              <div class="toolbar-row" style="gap:6px;flex-wrap:wrap">
+                <select id="prootDesktopSelect" class="select-input build-select" aria-label="Desktop Environment">
+                  <option value="xfce">🖥 XFCE4 Desktop</option>
+                  <option value="lxqt">⚡ LXQt Lightweight</option>
+                  <option value="openbox">🪶 Openbox Ultra-Lite</option>
+                </select>
+                <select id="prootGpuSelect" class="select-input build-select" aria-label="GPU Acceleration">
+                  <option value="software">CPU Software (llvmpipe)</option>
+                  <option value="virgl">Mali / Generic (VirGL)</option>
+                  <option value="turnip">Adreno (Zink + Turnip)</option>
+                </select>
+                <label class="proot-audio-toggle"><input type="checkbox" id="prootAudioCheck" checked /> <span>🔊 Audio</span></label>
+              </div>
+            </div>
+
+            <div class="toolbar-row mt-12" style="gap:8px;flex-wrap:wrap">
+              <input id="prootSearchInput" class="input" style="flex:1;min-width:160px" placeholder="Search distros or desktop apps..." />
+              <input id="prootCustomOciInput" class="input mono" style="flex:1;min-width:190px" placeholder="Custom OCI image (e.g. ubuntu:26.04)" />
+              <input id="prootCustomNameInput" class="input mono" style="width:130px" placeholder="Alias (optional)" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btnProotInstallCustom">⬇ Install OCI</button>
+            </div>
+          </div>
+
+          <!-- Installed & Modified Distro Presets List -->
+          <div id="prootDistrosSection" class="mt-12">
+            <div class="card">
+              <div class="card-head">
+                <h2>Modified PRoot Distros &amp; Installed Containers</h2>
+                <span class="pill pill-blue mono" id="prootInstalledCountPill">0 installed</span>
+              </div>
+              <div id="prootDistrosList" class="list-stack mt-8"></div>
+            </div>
+          </div>
+
+          <!-- 1-Tap Desktop Apps Icon Grid -->
+          <div id="prootAppsSection" class="mt-12">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>1-Tap Installable Linux Desktop Apps</h2>
+                  <div class="muted" style="font-size:11.5px">Auto-patches Chromium &amp; VS Code launchers with <code>--no-sandbox</code> for embedded X11.</div>
+                </div>
+                <div class="toolbar-row" style="gap:6px">
+                  <label class="micro-label" style="margin:0">TARGET:</label>
+                  <select id="prootAppTargetSelect" class="select-input build-select"></select>
+                </div>
+              </div>
+              <div id="prootAppsGrid" class="proot-apps-grid mt-12"></div>
+            </div>
+          </div>
+
+          <!-- Persistent Backups & Live Task Console -->
+          <div class="two-col mt-12">
+            <div class="card">
+              <div class="card-head">
+                <h3>Saved Container Backups</h3>
+                <span class="muted mono" style="font-size:11px">$HOME/proot-backups</span>
+              </div>
+              <div id="prootBackupsList" class="list-stack mt-8"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="toolbar-row" style="gap:6px">
+                  <h3>Live PRoot Task Console</h3>
+                  <span class="pill pill-muted mono" id="prootTaskStatusPill">Idle</span>
+                </div>
+                <div class="toolbar-row" style="gap:4px">
+                  <button type="button" class="btn btn-danger btn-xs" id="btnProotCancelTask" style="display:none">■ Cancel</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btnProotCopyLogs">Copy</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btnProotClearLogs">Clear</button>
+                </div>
+              </div>
+              <pre id="prootConsolePre" class="console-pre proot-console-pre mt-8">Select a modified distro preset or tap "⬇ Setup PRoot" to begin.</pre>
+            </div>
+          </div>
+        </section>
+
         <!-- 7. KEYSTORES AND SIGNING -->
         <section class="view" id="view-exports">
           <div class="two-col">
@@ -860,6 +996,7 @@
               <button type="button" class="btn btn-ghost btn-xs" id="btnAiAttachCurrentFile">📎 Attach Editor File</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnAiQuickFixMissing">📦 Fix Missing Files</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnAiQuickVerifyGradle">⚙ Verify Build</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnAiQuickProotStatus">🐧 Check PRoot / X11</button>
             </div>
 
             <!-- Interactive Multi-Turn Composer -->
@@ -989,6 +1126,20 @@
                 <select id="setPreferOffline" class="select-input">
                   <option value="true">Enabled (--offline when 100% cached)</option>
                   <option value="false">Disabled (always check remote repos)</option>
+                </select>
+              </div>
+              <div>
+                <label>Turbo Incremental Gradle (Warm Daemon + Parallel + Config Cache)</label>
+                <select id="setTurboWarmDaemon" class="select-input">
+                  <option value="true">Enabled (fastest repeat builds)</option>
+                  <option value="false">Disabled (--no-daemon low RAM mode)</option>
+                </select>
+              </div>
+              <div>
+                <label>1s Asset-Only Hot-Repackage (Debug APKs)</label>
+                <select id="setTurboHotAssets" class="select-input">
+                  <option value="true">Enabled (skip Gradle on assets/-only edits)</option>
+                  <option value="false">Disabled (always run Gradle)</option>
                 </select>
               </div>
               <div>
@@ -1207,6 +1358,7 @@
       <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatAttachFile">📎 Open File</button>
       <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatFixMissing">📦 Fix Missing</button>
       <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatVerify">⚙ Verify</button>
+      <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatProot">🐧 PRoot</button>
     </div>
 
     <!-- Interactive Composer -->

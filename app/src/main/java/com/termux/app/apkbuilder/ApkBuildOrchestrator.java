@@ -131,6 +131,11 @@ public final class ApkBuildOrchestrator {
 
     private volatile long mBuildTimeoutSeconds = 1800L;
     private volatile boolean mPreferOfflineWhenCached = true;
+    private volatile boolean mTurboWarmDaemon = true;
+    private volatile boolean mTurboParallel = true;
+    private volatile boolean mTurboConfigCache = true;
+    private volatile boolean mTurboDebugDeviceFilter = true;
+    private volatile boolean mTurboAssetHotRepackage = true;
 
     public static ApkBuildOrchestrator getInstance(@NonNull Context context) {
         if (sInstance == null) {
@@ -168,6 +173,29 @@ public final class ApkBuildOrchestrator {
     public void setBuildTimeoutSeconds(long seconds) { this.mBuildTimeoutSeconds = Math.max(60L, seconds); }
     public void setPreferOfflineWhenCached(boolean prefer) { this.mPreferOfflineWhenCached = prefer; }
     public boolean isPreferOfflineWhenCached() { return mPreferOfflineWhenCached; }
+    public void setTurboWarmDaemon(boolean enabled) { this.mTurboWarmDaemon = enabled; }
+    public boolean isTurboWarmDaemon() { return mTurboWarmDaemon; }
+    public void setTurboParallel(boolean enabled) { this.mTurboParallel = enabled; }
+    public boolean isTurboParallel() { return mTurboParallel; }
+    public void setTurboConfigCache(boolean enabled) { this.mTurboConfigCache = enabled; }
+    public boolean isTurboConfigCache() { return mTurboConfigCache; }
+    public void setTurboDebugDeviceFilter(boolean enabled) { this.mTurboDebugDeviceFilter = enabled; }
+    public boolean isTurboDebugDeviceFilter() { return mTurboDebugDeviceFilter; }
+    public void setTurboAssetHotRepackage(boolean enabled) { this.mTurboAssetHotRepackage = enabled; }
+    public boolean isTurboAssetHotRepackage() { return mTurboAssetHotRepackage; }
+
+    @NonNull
+    public TurboBuildAccelerator.TurboConfig getTurboConfig() {
+        return new TurboBuildAccelerator.TurboConfig(
+            mTurboWarmDaemon, mTurboParallel, mTurboConfigCache,
+            mTurboDebugDeviceFilter, mTurboAssetHotRepackage,
+            TurboBuildAccelerator.resolveOptimalWorkers());
+    }
+
+    @NonNull
+    public JSONObject stopGradleDaemons(@Nullable File projectDir) {
+        return TurboBuildAccelerator.stopGradleDaemons(projectDir, buildSharedCacheEnvironment(new JSONObject()));
+    }
 
     @NonNull
     public JSONObject startBuildAsync(@NonNull String ownerId, @NonNull String projectId,
@@ -572,6 +600,20 @@ public final class ApkBuildOrchestrator {
                 .put("mode", reqMode)
                 .put("script_path", reqScript)
                 .put("script_args", reqArgs));
+            final File turboMetaDir = new File(mLogsDir, "hot_repackage_meta");
+            TurboBuildAccelerator.TurboConfig baseTurbo = getTurboConfig();
+            boolean skipCcForProject = baseTurbo.configurationCache
+                && TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(turboMetaDir, ctrl.projectId, projectDir);
+            TurboBuildAccelerator.TurboConfig turboCfg = skipCcForProject
+                ? new TurboBuildAccelerator.TurboConfig(baseTurbo.warmDaemon, baseTurbo.parallelExecution, false,
+                    baseTurbo.debugDeviceFilter, baseTurbo.assetHotRepackage, baseTurbo.maxWorkers)
+                : baseTurbo;
+            if (skipCcForProject) {
+                sink.log("TURBO", "Remembered configuration-cache incompatibility for this project — launching directly with --no-configuration-cache.");
+            }
+            manifest.put("turbo_config", turboCfg.toJson());
+            manifest.put("turbo_meta_dir", turboMetaDir.getAbsolutePath());
+            manifest.put("turbo_project_id", ctrl.projectId);
             mDb.updateBuildJobManifest(ctrl.buildJobId, manifestId, manifest.toString(),
                 prep.cacheHits, prep.cacheMisses, useOffline);
 
@@ -584,16 +626,46 @@ public final class ApkBuildOrchestrator {
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.QUEUED, "READY", "Queued on dedicated build worker");
 
+            final boolean eligibleForHotRepackage = turboCfg.assetHotRepackage
+                && "debug".equals(buildType)
+                && "apk".equals(outputFormat)
+                && "gradle".equals(reqMode);
+            final File hotMetaDir = new File(mLogsDir, "hot_repackage_meta");
+            final String[] computedFps = new String[]{"", ""};
+
             Future<File> compileFuture = mCompileQueue.submit(() -> {
                 checkCancelled(ctrl);
                 JSONObject execObj = manifest.optJSONObject("build_execution");
                 String execMode = execObj != null ? execObj.optString("mode", "gradle") : "gradle";
                 String execScript = execObj != null ? execObj.optString("script_path", "") : "";
+
+                // Tier 1 Fast-Path: 1-2 second Asset-Only Hot-Repackage for Debug APKs
+                if (eligibleForHotRepackage) {
+                    try {
+                        computedFps[0] = TurboBuildAccelerator.computeNonAssetFingerprint(projectDir);
+                        computedFps[1] = TurboBuildAccelerator.computeAssetsFingerprint(
+                            TurboBuildAccelerator.resolvePrimaryAssetsDir(projectDir));
+                        File hotWorkDir = new File(mLogsDir, "hot_work_" + ctrl.buildJobId);
+                        TurboBuildAccelerator.HotRepackageResult hotRes =
+                            TurboBuildAccelerator.tryAssetOnlyHotRepackage(
+                                hotMetaDir, ctrl.projectId, projectDir,
+                                computedFps[0], computedFps[1], hotWorkDir, null, sink);
+                        if (hotRes.hit && hotRes.artifact != null && hotRes.artifact.isFile()) {
+                            transitionState(ctrl, BuildPipelineState.COMPILING, "READY",
+                                "⚡ Turbo Asset Hot-Repackage (" + hotRes.elapsedMs + "ms, Gradle skipped)");
+                            return hotRes.artifact;
+                        }
+                    } catch (Throwable hotErr) {
+                        sink.log("TURBO-HOT", "Skipping hot-repackage check: " + hotErr.getMessage());
+                    }
+                }
+
                 String compileMsg = "script".equals(execMode) && !execScript.isEmpty()
                     ? ("Executing project build script: " + execScript)
                     : ("prebuild_gradle".equals(execMode) && !execScript.isEmpty()
-                        ? ("Running pre-build script " + execScript + " + Gradle " + buildType)
-                        : ("Executing Gradle " + buildType + " " + outputFormat.toUpperCase(Locale.US) + " build"));
+                        ? ("Running pre-build script " + execScript + " + Turbo Gradle " + buildType)
+                        : ("⚡ Turbo Incremental Gradle " + buildType + " " + outputFormat.toUpperCase(Locale.US)
+                            + (turboCfg.warmDaemon ? " (Warm Daemon)" : "")));
                 transitionState(ctrl, BuildPipelineState.COMPILING, "READY", compileMsg);
                 return mCompilerBackend.compile(
                     ctrl.buildJobId, projectDir, buildType, outputFormat, manifest,
@@ -650,6 +722,19 @@ public final class ApkBuildOrchestrator {
             artifactRec.put("metadata", artifactMeta);
             artifactRec.put("created_at", buildCompletedMs);
             mDb.insertArtifact(artifactRec);
+
+            // Persist Asset-Only Hot-Repackage snapshot for subsequent 1-2s Debug APK asset edits
+            if (eligibleForHotRepackage && finalArtifact.isFile()) {
+                try {
+                    String nonAssetFp = !computedFps[0].isEmpty()
+                        ? computedFps[0] : TurboBuildAccelerator.computeNonAssetFingerprint(projectDir);
+                    String assetsFp = !computedFps[1].isEmpty()
+                        ? computedFps[1] : TurboBuildAccelerator.computeAssetsFingerprint(
+                            TurboBuildAccelerator.resolvePrimaryAssetsDir(projectDir));
+                    TurboBuildAccelerator.saveHotRepackageSnapshot(hotMetaDir, ctrl.projectId, finalArtifact, nonAssetFp, assetsFp);
+                } catch (Throwable ignored) {
+                }
+            }
 
             transitionState(ctrl, BuildPipelineState.SUCCESS, "READY",
                 "Verified " + outputFormat.toUpperCase(Locale.US) + " ready (" + finalArtifact.getName() + ")");
@@ -831,29 +916,23 @@ public final class ApkBuildOrchestrator {
 
             File gradlew = new File(projectDir, "gradlew");
             File termuxSh = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/sh");
-            List<String> args = new ArrayList<>();
+            List<String> execPrefix = new ArrayList<>();
             if (gradlew.isFile()) {
                 //noinspection ResultOfMethodCallIgnored
                 gradlew.setExecutable(true, false);
                 if (termuxSh.isFile() && termuxSh.canExecute()) {
-                    args.add(termuxSh.getAbsolutePath());
-                    args.add("./gradlew");
+                    execPrefix.add(termuxSh.getAbsolutePath());
+                    execPrefix.add("./gradlew");
                 } else {
-                    args.add("./gradlew");
+                    execPrefix.add("./gradlew");
                 }
             } else {
                 File termuxGradle = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/gradle");
-                args.add(termuxGradle.isFile() ? termuxGradle.getAbsolutePath() : "gradle");
+                execPrefix.add(termuxGradle.isFile() ? termuxGradle.getAbsolutePath() : "gradle");
             }
-            args.add(task);
-            args.add("--no-daemon");
-            args.add("--build-cache");
-            args.add("--console=plain");
 
             boolean canUseGradleOffline = useOfflineFlag && hasCachedGradleArtifacts(buildEnv.get("GRADLE_USER_HOME"), manifest);
-            if (canUseGradleOffline) {
-                args.add("--offline");
-            } else if (useOfflineFlag) {
+            if (!canUseGradleOffline && useOfflineFlag) {
                 String agpVer = manifest.optJSONObject("android_gradle_plugin") != null
                     ? manifest.optJSONObject("android_gradle_plugin").optString("required_version", "") : "";
                 logSink.log("GRADLE", "AGP/Maven artifacts for " + agpVer
@@ -861,6 +940,7 @@ public final class ApkBuildOrchestrator {
             }
 
             File termuxAapt2 = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/aapt2");
+            String resolvedAapt2Path = null;
             if (termuxAapt2.isFile()) {
                 if (!GlobalResourceCacheManager.isBinaryRunnable(termuxAapt2, "version")) {
                     logSink.log("GRADLE", "Detected non-runnable Termux aapt2 (likely outdated libc++); auto-upgrading libc++ & aapt2...");
@@ -884,11 +964,20 @@ public final class ApkBuildOrchestrator {
                     }
                 }
                 if (GlobalResourceCacheManager.isBinaryRunnable(termuxAapt2, "version")) {
-                    args.add("-Pandroid.aapt2FromMavenOverride=" + termuxAapt2.getAbsolutePath());
+                    resolvedAapt2Path = termuxAapt2.getAbsolutePath();
                 } else {
                     logSink.log("GRADLE", "Skipping broken Termux aapt2 override; letting Gradle resolve aapt2.");
                 }
             }
+
+            TurboBuildAccelerator.TurboConfig turboCfg = TurboBuildAccelerator.TurboConfig.fromJson(manifest.optJSONObject("turbo_config"));
+            List<String> args = TurboBuildAccelerator.buildTurboGradleArgs(
+                execPrefix, task, buildType, outputFormat, canUseGradleOffline, resolvedAapt2Path,
+                turboCfg, TurboBuildAccelerator.detectPrimaryDeviceAbi(), TurboBuildAccelerator.detectTargetDebugDeviceApi());
+            logSink.log("TURBO", "Turbo Gradle flags active: daemon=" + turboCfg.warmDaemon
+                + ", parallel=" + turboCfg.parallelExecution + " (workers=" + turboCfg.maxWorkers + ")"
+                + ", configCache=" + turboCfg.configurationCache
+                + ", debugAbiFilter=" + (turboCfg.debugDeviceFilter && "debug".equalsIgnoreCase(buildType)));
 
             String sdkDir = buildEnv.get("ANDROID_HOME");
             if (sdkDir != null && !sdkDir.isEmpty()) {
@@ -942,10 +1031,24 @@ public final class ApkBuildOrchestrator {
                 }
             }
 
-            GradleRunResult runRes = runGradleProcess(buildJobId, args, projectDir, effectiveEnv, cancelFlag, logSink);
+            List<String> activeArgs = new ArrayList<>(args);
+            GradleRunResult runRes = runGradleProcess(buildJobId, activeArgs, projectDir, effectiveEnv, cancelFlag, logSink);
+
+            // Safe automatic fallback if a third-party plugin is incompatible with Gradle Configuration Cache
+            if (runRes.exitCode != 0 && turboCfg.configurationCache
+                    && TurboBuildAccelerator.isConfigurationCacheFailure(runRes.outputTail)) {
+                logSink.log("TURBO", "Project plugin is not configuration-cache compatible; remembering for future builds and retrying with --no-configuration-cache...");
+                String metaDirPath = manifest.optString("turbo_meta_dir", "");
+                String projIdMeta = manifest.optString("turbo_project_id", "");
+                if (!metaDirPath.isEmpty() && !projIdMeta.isEmpty()) {
+                    TurboBuildAccelerator.markProjectConfigCacheIncompatible(new File(metaDirPath), projIdMeta, projectDir);
+                }
+                activeArgs = TurboBuildAccelerator.stripConfigurationCacheArgs(activeArgs);
+                runRes = runGradleProcess(buildJobId, activeArgs, projectDir, effectiveEnv, cancelFlag, logSink);
+            }
             if (runRes.exitCode != 0 && canUseGradleOffline && isOfflineCacheMissFailure(runRes.outputTail)) {
                 logSink.log("GRADLE", "Offline build missed uncached transitive Maven/AAR dependencies; retrying online once to populate global cache...");
-                List<String> onlineArgs = new ArrayList<>(args);
+                List<String> onlineArgs = new ArrayList<>(activeArgs);
                 onlineArgs.remove("--offline");
                 runRes = runGradleProcess(buildJobId, onlineArgs, projectDir, effectiveEnv, cancelFlag, logSink);
             }
@@ -953,15 +1056,56 @@ public final class ApkBuildOrchestrator {
                 throw new IOException("Gradle task '" + task + "' failed with exit code " + runRes.exitCode);
             }
 
-            File outputDir = new File(projectDir, "aab".equalsIgnoreCase(outputFormat)
-                ? "app/build/outputs/bundle" : "app/build/outputs/apk");
             String ext = "aab".equalsIgnoreCase(outputFormat) ? ".aab" : ".apk";
-            File newest = findNewestArtifact(outputDir, ext, compileStartMs);
+            File newest = null;
+
+            // 1. Official AGP 7/8+ IDE redirect locator (finds APKs in app/build/intermediates/apk/debug/
+            //    when -Pandroid.injected.build.abi & -Pandroid.injected.build.api are active!)
+            if ("apk".equalsIgnoreCase(outputFormat)) {
+                File redirected = TurboBuildAccelerator.resolveAgpRedirectedApk(projectDir, buildType);
+                if (redirected != null && redirected.isFile() && redirected.length() > 0) {
+                    newest = redirected;
+                    logSink.log("TURBO", "Located built APK via AGP output metadata: " + redirected.getAbsolutePath());
+                }
+            }
+
+            // 2. Scan standard outputs/ AND intermediates/apk/ directories for newly written artifacts
+            File primaryOutputDir = new File(projectDir, "aab".equalsIgnoreCase(outputFormat)
+                ? "app/build/outputs/bundle" : "app/build/outputs/apk");
+            if (newest == null) {
+                String[] scanDirs = "aab".equalsIgnoreCase(outputFormat)
+                    ? new String[]{"app/build/outputs/bundle", "build/outputs/bundle"}
+                    : new String[]{"app/build/outputs/apk", "app/build/intermediates/apk", "build/outputs/apk", "build/intermediates/apk"};
+                for (String rel : scanDirs) {
+                    File cand = findNewestArtifact(new File(projectDir, rel), ext, compileStartMs);
+                    if (cand != null && (newest == null || cand.lastModified() > newest.lastModified())) {
+                        newest = cand;
+                    }
+                }
+            }
+
+            // 3. Broad project harvester
             if (newest == null) {
                 newest = BuildScriptManager.harvestBuiltArtifact(projectDir, outputFormat, compileStartMs, runRes.outputTail);
             }
+
+            // 4. Incremental UP-TO-DATE / FROM-CACHE fallback: if packageDebug/packageRelease was UP-TO-DATE,
+            //    the APK timestamp precedes compileStartMs — accept the newest existing matching artifact!
             if (newest == null) {
-                throw new IOException("Gradle succeeded but no newly compiled " + ext + " was found under " + outputDir.getAbsolutePath());
+                String[] fallbackDirs = "aab".equalsIgnoreCase(outputFormat)
+                    ? new String[]{"app/build/outputs/bundle", "build/outputs/bundle"}
+                    : new String[]{"app/build/outputs/apk", "app/build/intermediates/apk", "build/outputs/apk", "build/intermediates/apk"};
+                for (String rel : fallbackDirs) {
+                    File cand = findNewestArtifact(new File(projectDir, rel), ext, 0L);
+                    if (cand != null && (newest == null || cand.lastModified() > newest.lastModified())) {
+                        newest = cand;
+                    }
+                }
+            }
+
+            if (newest == null) {
+                throw new IOException("Gradle succeeded but no compiled " + ext + " was found under "
+                    + primaryOutputDir.getAbsolutePath() + " or app/build/intermediates/apk");
             }
             return newest;
         }

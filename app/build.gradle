@@ -55,9 +55,11 @@ android {
         validateVersionName(versionName)
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"" + project.ext.packageVariant + "\"" // Used by TermuxApplication class
+        def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ROOT).contains("release") }
         def apkBuildTimestamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new Date())
         ext.apkBuildTimestamp = apkBuildTimestamp
-        buildConfigField "String", "BUILD_TIMESTAMP", "\"" + apkBuildTimestamp + "\""
+        // Keep BUILD_TIMESTAMP static on Debug builds so BuildConfig.java never invalidates incremental Java/DEX cache!
+        buildConfigField "String", "BUILD_TIMESTAMP", isReleaseTask ? ("\"" + apkBuildTimestamp + "\"") : "\"debug\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
         manifestPlaceholders.TERMUX_APP_NAME = "GitForge Studio"
@@ -243,8 +245,9 @@ clean {
 }
 
 task downloadBootstraps() {
+    def resolvedPackageVariant = project.ext.packageVariant
     doLast {
-        def packageVariant = project.ext.packageVariant
+        def packageVariant = resolvedPackageVariant
         if (packageVariant == "apt-android-7") {
             def version = "2026.02.12-r1" + "%2B" + "apt.android-7"
             downloadBootstrap("aarch64", "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3", version)
@@ -282,6 +285,25 @@ if (rootProject.ext.isArm64LinuxHost) {
         outputs.file(outSo)
         doLast {
             outSo.parentFile.mkdirs()
+            def md = java.security.MessageDigest.getInstance("SHA-256")
+            [new File(cppDir, "termux-bootstrap.c"), new File(cppDir, "termux-bootstrap-zip.S"), new File(cppDir, "bootstrap-aarch64.zip")].each { f ->
+                if (f.isFile()) {
+                    md.update((f.name + ":" + f.length() + ":").getBytes("UTF-8"))
+                    f.withInputStream { ins ->
+                        byte[] buf = new byte[16384]
+                        int n
+                        while ((n = ins.read(buf)) > 0) md.update(buf, 0, n)
+                    }
+                }
+            }
+            def bootHash = md.digest().collect { String.format("%02x", it) }.join("").substring(0, 24)
+            def nativeCacheRoot = new File(System.getenv("HOME") ?: "/data/data/com.termux/files/home", "build-cache/native-so/bootstrap")
+            def cachedBootSo = new File(nativeCacheRoot, "${bootHash}/libtermux-bootstrap.so")
+            if (cachedBootSo.isFile() && cachedBootSo.length() > 0) {
+                cachedBootSo.withInputStream { ins -> outSo.withOutputStream { outs -> outs << ins } }
+                logger.lifecycle("[ARM64 Native Cache HIT] Reused ${outSo.name} (${outSo.length()} bytes) in <100ms")
+                return
+            }
             rootProject.ext.ensureTermuxHostPackages([
                 clang   : "clang",
                 "ld.lld": "lld"
@@ -308,6 +330,11 @@ if (rootProject.ext.isArm64LinuxHost) {
             ]
             logger.lifecycle("[ARM64 Native] Building ${outSo.name} -> ${outSo}")
             rootProject.ext.execChecked(cmd, cppDir)
+            if (outSo.isFile() && outSo.length() > 0) {
+                cachedBootSo.parentFile.mkdirs()
+                outSo.withInputStream { ins -> cachedBootSo.withOutputStream { outs -> outs << ins } }
+                logger.lifecycle("[ARM64 Native Cache] Stored ${outSo.name} -> ${cachedBootSo}")
+            }
         }
     }
 

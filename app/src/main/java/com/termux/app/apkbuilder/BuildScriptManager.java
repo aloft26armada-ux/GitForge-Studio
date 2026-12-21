@@ -544,7 +544,7 @@ public final class BuildScriptManager {
         // 2. Scan priority output directories first
         String[] priorityDirs = "aab".equalsIgnoreCase(outputFormat)
             ? new String[]{"app/build/outputs/bundle", "build/outputs/bundle", "dist", "out", "output", "releases", "release"}
-            : new String[]{"app/build/outputs/apk", "build/outputs/apk", "dist", "out", "output", "releases", "release"};
+            : new String[]{"app/build/outputs/apk", "app/build/intermediates/apk", "build/outputs/apk", "build/intermediates/apk", "dist", "out", "output", "releases", "release"};
 
         List<File> matches = new ArrayList<>();
         Set<String> seen = new HashSet<>();

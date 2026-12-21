@@ -205,9 +205,15 @@ public final class ProjectManagerAndScaffolder {
             if (configUpdates.has("compile_sdk") || configUpdates.has("target_sdk") || configUpdates.has("min_sdk")
                     || configUpdates.has("build_tools") || configUpdates.has("java_version")) {
                 writeText(new File(dir, "gradle.properties"),
-                    "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n" +
+                    "org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8\n" +
+                    "org.gradle.parallel=true\n" +
+                    "org.gradle.caching=true\n" +
+                    "org.gradle.vfs.watch=true\n" +
+                    "kotlin.incremental=true\n" +
+                    "kotlin.caching.enabled=true\n" +
                     "android.useAndroidX=true\n" +
                     "android.nonTransitiveRClass=true\n" +
+                    "android.nonFinalResIds=true\n" +
                     "compileSdkVersion=" + cfg.optInt("compile_sdk", 35) + "\n" +
                     "targetSdkVersion=" + cfg.optInt("target_sdk", 35) + "\n" +
                     "minSdkVersion=" + cfg.optInt("min_sdk", 24) + "\n" +
@@ -231,17 +237,44 @@ public final class ProjectManagerAndScaffolder {
 
         writeText(new File(dir, "settings.gradle"),
             "pluginManagement {\n" +
-            "    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n" +
+            "    repositories {\n" +
+            "        google {\n" +
+            "            content {\n" +
+            "                includeGroupByRegex(\"com\\\\.android.*\")\n" +
+            "                includeGroupByRegex(\"com\\\\.google.*\")\n" +
+            "                includeGroupByRegex(\"androidx.*\")\n" +
+            "            }\n" +
+            "        }\n" +
+            "        mavenCentral()\n" +
+            "        gradlePluginPortal()\n" +
+            "    }\n" +
+            "}\n" +
             "dependencyResolutionManagement {\n" +
             "    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n" +
-            "    repositories {\n        google()\n        mavenCentral()\n    }\n}\n" +
+            "    repositories {\n" +
+            "        google {\n" +
+            "            content {\n" +
+            "                includeGroupByRegex(\"com\\\\.android.*\")\n" +
+            "                includeGroupByRegex(\"com\\\\.google.*\")\n" +
+            "                includeGroupByRegex(\"androidx.*\")\n" +
+            "            }\n" +
+            "        }\n" +
+            "        mavenCentral()\n" +
+            "    }\n" +
+            "}\n" +
             "rootProject.name = \"" + escapeGroovy(appName) + "\"\n" +
             "include ':app'\n");
 
         writeText(new File(dir, "gradle.properties"),
-            "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n" +
+            "org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8\n" +
+            "org.gradle.parallel=true\n" +
+            "org.gradle.caching=true\n" +
+            "org.gradle.vfs.watch=true\n" +
+            "kotlin.incremental=true\n" +
+            "kotlin.caching.enabled=true\n" +
             "android.useAndroidX=true\n" +
-            "android.nonTransitiveRClass=true\n");
+            "android.nonTransitiveRClass=true\n" +
+            "android.nonFinalResIds=true\n");
 
         writeText(new File(dir, "gradle/wrapper/gradle-wrapper.properties"),
             "distributionBase=GRADLE_USER_HOME\n" +

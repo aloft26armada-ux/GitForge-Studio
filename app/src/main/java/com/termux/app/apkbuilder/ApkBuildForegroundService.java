@@ -34,6 +34,8 @@ public final class ApkBuildForegroundService extends Service {
 
     private static final String ACTION_START = "com.termux.apkbuilder.ACTION_START";
     private static final String ACTION_CANCEL_BUILD = "com.termux.apkbuilder.ACTION_CANCEL_BUILD";
+    private static final String ACTION_START_PROOT_X11 = "com.termux.apkbuilder.ACTION_START_PROOT_X11";
+    private static final String ACTION_STOP_PROOT_X11 = "com.termux.apkbuilder.ACTION_STOP_PROOT_X11";
     private static final String EXTRA_JOB_ID = "job_id";
     private static final String EXTRA_TITLE = "title";
     private static final String EXTRA_DETAIL = "detail";
@@ -42,6 +44,8 @@ public final class ApkBuildForegroundService extends Service {
     private static volatile ApkBuildForegroundService sInstance;
     private static volatile boolean sServiceRunning = false;
     private static volatile boolean sWakeLockHeld = false;
+    private static volatile boolean sProotX11Active = false;
+    private static volatile String sProotX11Label = "";
     private static volatile String sCurrentJobId = "";
     private static volatile String sCurrentTitle = "GitForge Studio";
     private static volatile String sCurrentDetail = "Preparing background build...";
@@ -60,6 +64,63 @@ public final class ApkBuildForegroundService extends Service {
 
     public static boolean isWakeLockHeld() {
         return sWakeLockHeld;
+    }
+
+    public static boolean isProotX11KeepAliveActive() {
+        return sProotX11Active && sServiceRunning;
+    }
+
+    /**
+     * Promotes the app process & Termux UID into a foreground service with CPU WakeLock
+     * while an embedded Termux:X11 / PRoot desktop session is active, mitigating Android 12-15
+     * Phantom Process Killer and LMK terminations when switching apps or activities.
+     */
+    public static void startProotX11KeepAlive(@NonNull Context ctx, @NonNull String label) {
+        sProotX11Active = true;
+        sProotX11Label = label.trim().isEmpty() ? "PRoot X11 Desktop" : label.trim();
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            ensureNotificationChannels(appCtx);
+            ApkBuildForegroundService inst = sInstance;
+            if (inst != null && sServiceRunning) {
+                inst.acquireBuildLocks();
+                if (!ApkBuildOrchestrator.getInstance(appCtx).hasActiveBuilds()) {
+                    inst.updateProotX11Notification(sProotX11Label);
+                }
+                return;
+            }
+            Intent i = new Intent(appCtx, ApkBuildForegroundService.class);
+            i.setAction(ACTION_START_PROOT_X11);
+            i.putExtra(EXTRA_TITLE, sProotX11Label);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appCtx.startForegroundService(i);
+            } else {
+                appCtx.startService(i);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void stopProotX11KeepAlive(@NonNull Context ctx) {
+        sProotX11Active = false;
+        sProotX11Label = "";
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            boolean activeBuilds = false;
+            try {
+                activeBuilds = ApkBuildOrchestrator.getInstance(appCtx).hasActiveBuilds();
+            } catch (Exception ignored) {
+            }
+            ApkBuildForegroundService inst = sInstance;
+            if (inst != null) {
+                if (activeBuilds) {
+                    inst.updateOngoingNotification(sCurrentJobId, sCurrentTitle, sCurrentDetail, sCurrentProgress);
+                } else {
+                    inst.finishAndStopService();
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -175,10 +236,12 @@ public final class ApkBuildForegroundService extends Service {
             if (inst != null) {
                 if (moreActive) {
                     inst.updateOngoingNotification(sCurrentJobId, sCurrentTitle, "Continuing next queued build...", 15);
+                } else if (sProotX11Active) {
+                    inst.updateProotX11Notification(sProotX11Label);
                 } else {
                     inst.finishAndStopService();
                 }
-            } else if (!moreActive && nm != null) {
+            } else if (!moreActive && !sProotX11Active && nm != null) {
                 nm.cancel(NOTIFICATION_ID);
             }
         } catch (Exception ignored) {
@@ -203,6 +266,44 @@ public final class ApkBuildForegroundService extends Service {
         sInstance = this;
         String action = intent != null ? intent.getAction() : null;
 
+        if (ACTION_START_PROOT_X11.equals(action)) {
+            sProotX11Active = true;
+            String lbl = intent.getStringExtra(EXTRA_TITLE);
+            if (lbl != null && !lbl.trim().isEmpty()) sProotX11Label = lbl.trim();
+            acquireBuildLocks();
+            sServiceRunning = true;
+            boolean activeBuilds = false;
+            try {
+                activeBuilds = ApkBuildOrchestrator.getInstance(this).hasActiveBuilds();
+            } catch (Exception ignored) {
+            }
+            Notification ongoing = activeBuilds
+                ? buildOngoingNotification(this, sCurrentJobId, sCurrentTitle, sCurrentDetail, sCurrentProgress)
+                : buildProotX11Notification(this, sProotX11Label);
+            startForegroundCompat(ongoing);
+            return START_STICKY;
+        }
+
+        if (ACTION_STOP_PROOT_X11.equals(action)) {
+            sProotX11Active = false;
+            sProotX11Label = "";
+            try {
+                new ProotDistroManager(this).startStopDaemonsAsync();
+            } catch (Exception ignored) {
+            }
+            boolean activeBuilds = false;
+            try {
+                activeBuilds = ApkBuildOrchestrator.getInstance(this).hasActiveBuilds();
+            } catch (Exception ignored) {
+            }
+            if (!activeBuilds) {
+                finishAndStopService();
+                return START_NOT_STICKY;
+            }
+            updateOngoingNotification(sCurrentJobId, sCurrentTitle, sCurrentDetail, sCurrentProgress);
+            return START_STICKY;
+        }
+
         if (ACTION_CANCEL_BUILD.equals(action)) {
             String jobId = intent.getStringExtra(EXTRA_JOB_ID);
             if (jobId != null && !jobId.isEmpty()) {
@@ -212,6 +313,10 @@ public final class ApkBuildForegroundService extends Service {
                 }
             }
             if (!ApkBuildOrchestrator.getInstance(this).hasActiveBuilds()) {
+                if (sProotX11Active) {
+                    updateProotX11Notification(sProotX11Label);
+                    return START_STICKY;
+                }
                 finishAndStopService();
                 return START_NOT_STICKY;
             }
@@ -251,6 +356,9 @@ public final class ApkBuildForegroundService extends Service {
                 : (sCurrentDetail + " (background)");
             Notification n = buildOngoingNotification(this, sCurrentJobId, sCurrentTitle, bgDetail, sCurrentProgress);
             startForegroundCompat(n);
+        } else if (sProotX11Active) {
+            acquireBuildLocks();
+            startForegroundCompat(buildProotX11Notification(this, sProotX11Label));
         } else {
             finishAndStopService();
         }
@@ -283,6 +391,13 @@ public final class ApkBuildForegroundService extends Service {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIFICATION_ID, buildOngoingNotification(this, jobId, title, detail, progress));
+        }
+    }
+
+    private void updateProotX11Notification(@NonNull String label) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(NOTIFICATION_ID, buildProotX11Notification(this, label));
         }
     }
 
@@ -412,6 +527,36 @@ public final class ApkBuildForegroundService extends Service {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setProgress(100, clamped, false)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel Build", cancelPi)
+            .build();
+    }
+
+    @NonNull
+    private static Notification buildProotX11Notification(@NonNull Context ctx, @NonNull String label) {
+        int piFlags = Build.VERSION.SDK_INT >= 23
+            ? (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+            : PendingIntent.FLAG_UPDATE_CURRENT;
+
+        Intent x11Intent = new Intent(ctx, com.termux.x11.MainActivity.class);
+        x11Intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        PendingIntent x11Pi = PendingIntent.getActivity(ctx, 104, x11Intent, piFlags);
+
+        Intent stopIntent = new Intent(ctx, ApkBuildForegroundService.class);
+        stopIntent.setAction(ACTION_STOP_PROOT_X11);
+        PendingIntent stopPi = PendingIntent.getService(ctx, 105, stopIntent, piFlags);
+
+        String displayLabel = label.trim().isEmpty() ? "PRoot Linux X11 Desktop" : label.trim();
+        return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
+            .setSmallIcon(R.drawable.ic_service_notification)
+            .setContentTitle("Linux Desktop Active: " + displayLabel)
+            .setContentText("Foreground keep-alive protecting X11 & PRoot from Android LMK/Phantom Killer.")
+            .setContentIntent(x11Pi)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(android.R.drawable.ic_menu_view, "Open X11", x11Pi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop X11", stopPi)
             .build();
     }
 

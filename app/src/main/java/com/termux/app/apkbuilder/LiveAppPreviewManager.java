@@ -378,7 +378,7 @@ public final class LiveAppPreviewManager {
     @Nullable
     public static File findNewestDebugApkOnDisk(@NonNull File projectDir) {
         File best = null;
-        for (String rel : new String[]{"app/build/outputs/apk/debug", "build/outputs/apk/debug"}) {
+        for (String rel : new String[]{"app/build/outputs/apk/debug", "app/build/intermediates/apk/debug", "build/outputs/apk/debug", "build/intermediates/apk/debug"}) {
             File dir = new File(projectDir, rel);
             if (!dir.isDirectory()) continue;
             File[] kids = dir.listFiles();

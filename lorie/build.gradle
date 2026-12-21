@@ -225,6 +225,35 @@ if (!rootProject.ext.isArm64LinuxHost) {
         outputs.file(outSo)
 
         doLast {
+            outSo.parentFile.mkdirs()
+            // Persistent Native .so Cache: skip multi-minute Xorg/CMake rebuild on fresh ZIP imports when C++ sources match!
+            def md = java.security.MessageDigest.getInstance("SHA-256")
+            md.update(("lorie-v1|" + hostApplicationId + "|").getBytes("UTF-8"))
+            def hashTargets = []
+            def loaderFile = new File(rootDir, "shell-loader/src/main/c/loader.cpp")
+            if (loaderFile.isFile()) hashTargets << loaderFile
+            def lorieCpp = new File(srcDir, "lorie")
+            if (lorieCpp.isDirectory()) {
+                lorieCpp.eachFileRecurse { f -> if (f.isFile()) hashTargets << f }
+            }
+            def patchesDir = new File(srcDir, "patches")
+            if (patchesDir.isDirectory()) {
+                patchesDir.eachFileRecurse { f -> if (f.isFile()) hashTargets << f }
+            }
+            def cmLists = new File(srcDir, "CMakeLists.txt")
+            if (cmLists.isFile()) hashTargets << cmLists
+            hashTargets.sort { it.absolutePath }.each { f ->
+                md.update((f.name + ":" + f.length() + ":").getBytes("UTF-8"))
+                md.update(f.bytes)
+            }
+            def lorieHash = md.digest().collect { String.format("%02x", it) }.join("").substring(0, 24)
+            def nativeCacheRoot = new File(System.getenv("HOME") ?: "/data/data/com.termux/files/home", "build-cache/native-so/lorie")
+            def cachedLorieSo = new File(nativeCacheRoot, "${lorieHash}/libXlorie.so")
+            if (cachedLorieSo.isFile() && cachedLorieSo.length() > 0) {
+                cachedLorieSo.withInputStream { ins -> outSo.withOutputStream { outs -> outs << ins } }
+                logger.lifecycle("[ARM64 Native Cache HIT] Reused ${outSo.name} (${outSo.length()} bytes) — skipped CMake/Xorg compile!")
+                return
+            }
             def cacheFile = new File(cmakeBuildDir, "CMakeCache.txt")
             if (cacheFile.exists() && !cacheFile.text.contains("--gc-sections")) {
                 logger.lifecycle("[ARM64 Native] Cleaning stale CMake build dir without --gc-sections")
@@ -276,7 +305,9 @@ if (!rootProject.ext.isArm64LinuxHost) {
             builtSo.withInputStream { ins ->
                 outSo.withOutputStream { outs -> outs << ins }
             }
-            logger.lifecycle("[ARM64 Native] Packaged ${outSo.name} (${outSo.length()} bytes) -> ${outSo}")
+            cachedLorieSo.parentFile.mkdirs()
+            outSo.withInputStream { ins -> cachedLorieSo.withOutputStream { outs -> outs << ins } }
+            logger.lifecycle("[ARM64 Native] Packaged & cached ${outSo.name} (${outSo.length()} bytes) -> ${outSo}")
         }
     }
 

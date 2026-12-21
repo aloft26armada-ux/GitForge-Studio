@@ -102,6 +102,7 @@ public final class ApkBuilderLocalServer {
     private final AiAgentOrchestrator mAiAgent;
     private final GitHubIntegrationManager mGitHub;
     private final LiveAppPreviewManager mLivePreview;
+    private final ProotDistroManager mProot;
 
     private final ExecutorService mClientPool = Executors.newCachedThreadPool();
     private final AtomicBoolean mRunning = new AtomicBoolean(false);
@@ -128,9 +129,14 @@ public final class ApkBuilderLocalServer {
         this.mSigning = new ApkSigningAndAnalyzerManager(context);
         this.mOrchestrator = ApkBuildOrchestrator.getInstance(context);
         File privateKeyDir = new File(context.getFilesDir(), "apkbuilder_private_keys");
+        this.mProot = new ProotDistroManager(context);
         this.mAiEngine = new AiAppAssistantEngine(context, mDb, mProjects, mCache,
             privateKeyDir, new AiAppAssistantEngine.DefaultAiHttpClient());
-        this.mAiAgent = new AiAgentOrchestrator(context, mDb, mProjects, mAiEngine);
+        this.mAiAgent = new AiAgentOrchestrator(
+            context, mDb, mProjects, mAiEngine,
+            new AiAgentOrchestrator.DefaultTermuxShellRunner(),
+            new AiAgentOrchestrator.DefaultHttpFileDownloader(),
+            mProot);
         this.mGitHub = new GitHubIntegrationManager(context, mDb, mProjects,
             privateKeyDir,
             new GitHubIntegrationManager.DefaultGitHubHttpClient(),
@@ -185,6 +191,11 @@ public final class ApkBuilderLocalServer {
         mCache.setMaxCacheBytes(maxMb * 1024L * 1024L);
         mOrchestrator.setPreferOfflineWhenCached(sp.getBoolean("prefer_offline", true));
         mOrchestrator.setBuildTimeoutSeconds(sp.getLong("build_timeout_sec", 1800L));
+        mOrchestrator.setTurboWarmDaemon(sp.getBoolean("turbo_warm_daemon", true));
+        mOrchestrator.setTurboParallel(sp.getBoolean("turbo_parallel", true));
+        mOrchestrator.setTurboConfigCache(sp.getBoolean("turbo_config_cache", true));
+        mOrchestrator.setTurboDebugDeviceFilter(sp.getBoolean("turbo_debug_device_filter", true));
+        mOrchestrator.setTurboAssetHotRepackage(sp.getBoolean("turbo_asset_hot_repackage", true));
     }
 
     private void handleClient(@NonNull Socket sock) {
@@ -584,7 +595,21 @@ public final class ApkBuilderLocalServer {
                     .put("ok", true)
                     .put("active_builds", new JSONArray(mOrchestrator.getActiveBuildSnapshots()))
                     .put("service_running", ApkBuildForegroundService.isRunning())
-                    .put("wake_lock_held", ApkBuildForegroundService.isWakeLockHeld());
+                    .put("wake_lock_held", ApkBuildForegroundService.isWakeLockHeld())
+                    .put("gradle_daemon_running", TurboBuildAccelerator.isGradleDaemonRunning())
+                    .put("turbo_config", mOrchestrator.getTurboConfig().toJson());
+            }
+            if ("POST".equals(method) && "/api/builds/stop-daemon".equals(path)) {
+                File projDir = null;
+                String pid = body.optString("project_id", "").trim();
+                if (!pid.isEmpty()) {
+                    JSONObject pObj = mDb.getProject(pid, ownerId);
+                    if (pObj != null) {
+                        File cand = new File(pObj.optString("source_location", ""));
+                        if (cand.isDirectory()) projDir = cand;
+                    }
+                }
+                return mOrchestrator.stopGradleDaemons(projDir);
             }
             if (("POST".equals(method) && "/api/builds/clear-history".equals(path))
                     || ("DELETE".equals(method) && "/api/builds/history".equals(path))) {
@@ -825,6 +850,12 @@ public final class ApkBuilderLocalServer {
                     .put("max_cache_mb", sp.getLong("max_cache_mb", 8192L))
                     .put("prefer_offline", sp.getBoolean("prefer_offline", true))
                     .put("build_timeout_sec", sp.getLong("build_timeout_sec", 1800L))
+                    .put("turbo_warm_daemon", sp.getBoolean("turbo_warm_daemon", true))
+                    .put("turbo_parallel", sp.getBoolean("turbo_parallel", true))
+                    .put("turbo_config_cache", sp.getBoolean("turbo_config_cache", true))
+                    .put("turbo_debug_device_filter", sp.getBoolean("turbo_debug_device_filter", true))
+                    .put("turbo_asset_hot_repackage", sp.getBoolean("turbo_asset_hot_repackage", true))
+                    .put("gradle_daemon_running", TurboBuildAccelerator.isGradleDaemonRunning())
                     .put("gemini_model", sp.getString("gemini_model", "gemini-2.5-flash"))
                     .put("has_gemini_api_key", !sp.getString("gemini_api_key", "").isEmpty())
                     .put("cache_root", mCache.getCacheRoot().getAbsolutePath())
@@ -854,6 +885,11 @@ public final class ApkBuilderLocalServer {
                 if (body.has("max_cache_mb")) ed.putLong("max_cache_mb", Math.max(256L, body.optLong("max_cache_mb", 8192L)));
                 if (body.has("prefer_offline")) ed.putBoolean("prefer_offline", body.optBoolean("prefer_offline", true));
                 if (body.has("build_timeout_sec")) ed.putLong("build_timeout_sec", Math.max(60L, body.optLong("build_timeout_sec", 1800L)));
+                if (body.has("turbo_warm_daemon")) ed.putBoolean("turbo_warm_daemon", body.optBoolean("turbo_warm_daemon", true));
+                if (body.has("turbo_parallel")) ed.putBoolean("turbo_parallel", body.optBoolean("turbo_parallel", true));
+                if (body.has("turbo_config_cache")) ed.putBoolean("turbo_config_cache", body.optBoolean("turbo_config_cache", true));
+                if (body.has("turbo_debug_device_filter")) ed.putBoolean("turbo_debug_device_filter", body.optBoolean("turbo_debug_device_filter", true));
+                if (body.has("turbo_asset_hot_repackage")) ed.putBoolean("turbo_asset_hot_repackage", body.optBoolean("turbo_asset_hot_repackage", true));
                 if (body.has("gemini_model")) ed.putString("gemini_model", body.optString("gemini_model", "gemini-2.5-flash"));
                 if (body.has("gemini_api_key") && !body.optString("gemini_api_key").isEmpty()) {
                     String legacyKey = body.optString("gemini_api_key").trim();
@@ -939,6 +975,77 @@ public final class ApkBuilderLocalServer {
                 JSONObject job = mGitHub.getPushJob(ownerId, jobId);
                 if (job == null) return err(404, "GitHub push job not found");
                 return job;
+            }
+
+            // PRoot Linux Distro Manager & Embedded Termux:X11 Desktop APIs
+            if ("GET".equals(method) && "/api/proot/status".equals(path)) {
+                return mProot.getRuntimeStatus();
+            }
+            if ("GET".equals(method) && "/api/proot/distros".equals(path)) {
+                return mProot.buildDistrosAndAppsPayload(query.getOrDefault("target_distro", ""));
+            }
+            if ("GET".equals(method) && "/api/proot/logs".equals(path)) {
+                return mProot.getLogsJson();
+            }
+            if ("POST".equals(method) && "/api/proot/logs/clear".equals(path)) {
+                mProot.clearLogs();
+                return new JSONObject().put("ok", true);
+            }
+            if ("POST".equals(method) && "/api/proot/bootstrap".equals(path)) {
+                return mProot.startBootstrapAsync();
+            }
+            if ("POST".equals(method) && "/api/proot/install".equals(path)) {
+                return mProot.startInstallDistroAsync(
+                    body.optString("alias", body.optString("image", "")),
+                    body.optString("custom_name", ""),
+                    body.optBoolean("setup_desktop", false),
+                    body.optString("desktop", ProotDesktopPreset.DE_XFCE)
+                );
+            }
+            if ("POST".equals(method) && "/api/proot/desktop/setup".equals(path)) {
+                return mProot.startSetupDesktopAsync(
+                    body.optString("alias", ""),
+                    body.optString("desktop", ProotDesktopPreset.DE_XFCE)
+                );
+            }
+            if ("POST".equals(method) && "/api/proot/desktop/launch".equals(path)) {
+                return mProot.startLaunchDesktopAsync(
+                    body.optString("alias", ""),
+                    body.optString("desktop", ProotDesktopPreset.DE_XFCE),
+                    body.optString("gpu", ProotDesktopPreset.GPU_SOFTWARE),
+                    body.optBoolean("audio", true)
+                );
+            }
+            if ("POST".equals(method) && "/api/proot/desktop/stop".equals(path)) {
+                return mProot.startStopDaemonsAsync();
+            }
+            if ("POST".equals(method) && "/api/proot/apps/install".equals(path)) {
+                return mProot.startInstallAppAsync(
+                    body.optString("alias", ""),
+                    body.optString("app_id", "")
+                );
+            }
+            if ("POST".equals(method) && "/api/proot/backup".equals(path)) {
+                return mProot.startBackupDistroAsync(body.optString("alias", ""));
+            }
+            if ("POST".equals(method) && "/api/proot/restore".equals(path)) {
+                return mProot.startRestoreDistroAsync(body.optString("backup", ""));
+            }
+            if ("POST".equals(method) && "/api/proot/exec".equals(path)) {
+                return mProot.startExecCommandAsync(
+                    body.optString("alias", ""),
+                    body.optString("command", "")
+                );
+            }
+            if ("POST".equals(method) && "/api/proot/reset".equals(path)) {
+                return mProot.startResetDistroAsync(body.optString("alias", ""));
+            }
+            if ("POST".equals(method) && "/api/proot/cancel".equals(path)) {
+                return mProot.cancelActiveTask();
+            }
+            if ("DELETE".equals(method) && path.startsWith("/api/proot/")) {
+                String alias = path.substring("/api/proot/".length());
+                return mProot.startRemoveDistroAsync(alias);
             }
 
             return err(404, "Unknown API route: " + method + " " + path);

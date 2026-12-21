@@ -145,6 +145,8 @@ public final class AiAgentOrchestrator {
     private final AiAppAssistantEngine mAiEngine;
     private final ShellRunner mShellRunner;
     private final FileDownloader mDownloader;
+    @Nullable
+    private volatile ProotDistroManager mProotManager;
 
     private final ExecutorService mExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "ApkBuilder-AiAgent");
@@ -157,7 +159,7 @@ public final class AiAgentOrchestrator {
                                @NonNull ApkBuilderDatabaseHelper db,
                                @NonNull ProjectManagerAndScaffolder projects,
                                @NonNull AiAppAssistantEngine aiEngine) {
-        this(context, db, projects, aiEngine, new DefaultTermuxShellRunner(), new DefaultHttpFileDownloader());
+        this(context, db, projects, aiEngine, new DefaultTermuxShellRunner(), new DefaultHttpFileDownloader(), null);
     }
 
     public AiAgentOrchestrator(@Nullable Context context,
@@ -166,12 +168,37 @@ public final class AiAgentOrchestrator {
                                @NonNull AiAppAssistantEngine aiEngine,
                                @NonNull ShellRunner shellRunner,
                                @NonNull FileDownloader downloader) {
+        this(context, db, projects, aiEngine, shellRunner, downloader, null);
+    }
+
+    public AiAgentOrchestrator(@Nullable Context context,
+                               @NonNull ApkBuilderDatabaseHelper db,
+                               @NonNull ProjectManagerAndScaffolder projects,
+                               @NonNull AiAppAssistantEngine aiEngine,
+                               @NonNull ShellRunner shellRunner,
+                               @NonNull FileDownloader downloader,
+                               @Nullable ProotDistroManager prootManager) {
         this.mContext = context != null ? context.getApplicationContext() : null;
         this.mDb = db;
         this.mProjects = projects;
         this.mAiEngine = aiEngine;
         this.mShellRunner = shellRunner;
         this.mDownloader = downloader;
+        this.mProotManager = prootManager;
+    }
+
+    @Nullable
+    private ProotDistroManager resolveProotManager() {
+        ProotDistroManager mgr = mProotManager;
+        if (mgr == null && mContext != null) {
+            synchronized (this) {
+                if (mProotManager == null) {
+                    mProotManager = new ProotDistroManager(mContext);
+                }
+                mgr = mProotManager;
+            }
+        }
+        return mgr;
     }
 
     // =========================================================================
@@ -480,8 +507,8 @@ public final class AiAgentOrchestrator {
                     session.statusMessage = summaryLabel;
                     emitEvent(session, "tool_start", toolCard);
 
-                    // Approval gate for mutating / network / shell tools when autoApprove is OFF
-                    if (!session.autoApprove && isPrivilegedTool(toolName)) {
+                    // Approval gate for mutating / network / shell / PRoot tools when autoApprove is OFF
+                    if (!session.autoApprove && isPrivilegedTool(toolName, args)) {
                         String approvalId = "apr_" + UUID.randomUUID().toString().substring(0, 8);
                         PendingApproval pa = new PendingApproval(approvalId, toolName, args);
                         session.pendingApproval = pa;
@@ -580,7 +607,7 @@ public final class AiAgentOrchestrator {
                                          @NonNull JSONObject args) {
         JSONObject res = new JSONObject();
         try {
-            if (projectDir == null && !"run_termux_command".equals(toolName)) {
+            if (projectDir == null && !"run_termux_command".equals(toolName) && !toolName.startsWith("proot_")) {
                 return res.put("ok", false).put("output", "No active project selected. Select a project first.");
             }
 
@@ -791,9 +818,206 @@ public final class AiAgentOrchestrator {
                         .put("output", summaryOut);
                 }
 
+                case "proot_list_distros": {
+                    ProotDistroManager pm = resolveProotManager();
+                    if (pm == null) {
+                        return res.put("ok", false).put("output", "PRootDistroManager is unavailable in this environment.");
+                    }
+                    String targetDistro = firstNonEmpty(args, "alias", "distro", "target_distro", "container");
+                    JSONObject data = pm.buildDistrosAndAppsPayload(targetDistro);
+                    JSONObject st = data.optJSONObject("status");
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("=== PROOT RUNTIME STATUS ===\n");
+                    if (st != null) {
+                        sb.append("proot_distro_installed: ").append(st.optBoolean("proot_distro_installed"))
+                          .append(" (").append(st.optString("proot_distro_version", "unknown")).append(")\n");
+                        sb.append("embedded_x11_running: ").append(st.optBoolean("x11_running"))
+                          .append(" | pulseaudio_running: ").append(st.optBoolean("pulseaudio_running"))
+                          .append(" | virgl_running: ").append(st.optBoolean("virgl_running")).append("\n");
+                        sb.append("preferred_desktop: ").append(st.optString("preferred_desktop", "xfce"))
+                          .append(" | preferred_gpu: ").append(st.optString("preferred_gpu", "software")).append("\n");
+                    }
+                    sb.append("\n=== DISTROS (installed=").append(data.optInt("installed_count", 0)).append(") ===\n");
+                    JSONArray distros = data.optJSONArray("distros");
+                    if (distros != null) {
+                        for (int idx = 0; idx < distros.length(); idx++) {
+                            JSONObject d = distros.optJSONObject(idx);
+                            if (d == null) continue;
+                            sb.append("- ").append(d.optString("alias"))
+                              .append(" (").append(d.optString("display_name")).append(", ")
+                              .append(d.optBoolean("installed") ? "INSTALLED" : "available")
+                              .append(", image=").append(d.optString("oci_image"))
+                              .append(", desktop=").append(d.optBoolean("desktop_installed") ? d.optString("detected_desktop") : "none")
+                              .append(")\n");
+                        }
+                    }
+                    String chosenTarget = data.optString("target_app_distro", "");
+                    if (!chosenTarget.isEmpty()) {
+                        sb.append("\n=== 1-TAP DESKTOP APPS (target=").append(chosenTarget).append(") ===\n");
+                        JSONArray apps = data.optJSONArray("desktop_apps");
+                        if (apps != null) {
+                            for (int idx = 0; idx < apps.length(); idx++) {
+                                JSONObject a = apps.optJSONObject(idx);
+                                if (a == null) continue;
+                                sb.append("- ").append(a.optString("id")).append(": ")
+                                  .append(a.optString("name"))
+                                  .append(a.optBoolean("installed") ? " [INSTALLED]" : " [available]").append("\n");
+                            }
+                        }
+                    }
+                    return res.put("ok", true).put("output", sb.toString());
+                }
+
+                case "proot_install_distro": {
+                    String aliasOrImage = firstNonEmpty(args, "alias", "distro", "image", "oci_image", "name", "value");
+                    if (aliasOrImage.isEmpty()) {
+                        return res.put("ok", false).put("output",
+                            "proot_install_distro requires 'alias' or 'image' (e.g. ubuntu, debian, kali, alpine, archlinux, fedora, or ubuntu:26.04).");
+                    }
+                    String customName = firstNonEmpty(args, "custom_name", "container_name");
+                    boolean setupDesktop = args.optBoolean("setup_desktop", args.optBoolean("with_desktop", false));
+                    String desktop = firstNonEmpty(args, "desktop", "de", "desktop_env");
+                    String script = ProotDistroManager.buildInstallDistroScript(aliasOrImage, customName, setupDesktop, desktop);
+                    File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+                    ShellResult sr = mShellRunner.run(cwd, script, 300, session.cancelFlag, session.activeProcess);
+                    ProotDistroManager pm = resolveProotManager();
+                    if (sr.exitCode == 0 && !sr.timedOut && pm != null) {
+                        ProotDistroManager.ModifiedDistroPreset p = ProotDistroManager.findPreset(aliasOrImage);
+                        String targetAlias = !customName.isEmpty() ? ProotDesktopPreset.sanitizeAlias(customName)
+                            : (p != null ? p.alias : ProotDesktopPreset.sanitizeAlias(aliasOrImage.replace(':', '-').replace('/', '-')));
+                        pm.recordDistroUsed(targetAlias);
+                    }
+                    return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                        .put("exit_code", sr.exitCode)
+                        .put("output", "[proot_install_distro: " + aliasOrImage + " | exit " + sr.exitCode
+                            + (sr.timedOut ? " TIMEOUT" : "") + "]\n" + sr.output);
+                }
+
+                case "proot_exec": {
+                    String alias = firstNonEmpty(args, "alias", "distro", "container", "target_distro");
+                    String command = firstNonEmpty(args, "command", "cmd", "shell_command", "script", "value");
+                    int timeoutSec = Math.max(5, Math.min(300, args.optInt("timeout_sec", args.optInt("timeout", 120))));
+                    if (alias.isEmpty() || command.isEmpty()) {
+                        return res.put("ok", false).put("output",
+                            "proot_exec requires 'alias' (e.g. 'ubuntu') and 'command' (e.g. 'uname -a'). Received keys: " + listJsonKeys(args));
+                    }
+                    String safetyViolation = checkDangerousCommand(command);
+                    if (safetyViolation != null) {
+                        return res.put("ok", false).put("output", "Blocked dangerous command inside PRoot: " + safetyViolation);
+                    }
+                    String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+                    String script = "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
+                        + " --shared-tmp -- sh -lc " + ProotDesktopPreset.shQuote(command);
+                    File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+                    ShellResult sr = mShellRunner.run(cwd, script, timeoutSec, session.cancelFlag, session.activeProcess);
+                    ProotDistroManager pm = resolveProotManager();
+                    if (pm != null) pm.recordDistroUsed(safeAlias);
+                    return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                        .put("exit_code", sr.exitCode)
+                        .put("output", "[proot:" + safeAlias + "]$ " + command + "\n[exit " + sr.exitCode
+                            + (sr.timedOut ? " TIMEOUT" : "") + "]\n" + sr.output);
+                }
+
+                case "proot_setup_desktop": {
+                    String alias = firstNonEmpty(args, "alias", "distro", "container", "target_distro", "value");
+                    String desktop = ProotDesktopPreset.normalizeDesktop(firstNonEmpty(args, "desktop", "de", "desktop_env", "preset"));
+                    if (alias.isEmpty()) {
+                        return res.put("ok", false).put("output",
+                            "proot_setup_desktop requires 'alias' (e.g. 'ubuntu') and optional 'desktop' (xfce, lxqt, openbox).");
+                    }
+                    String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+                    String script = ProotDesktopPreset.buildDesktopSetupScript(safeAlias, desktop);
+                    File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+                    ShellResult sr = mShellRunner.run(cwd, script, 300, session.cancelFlag, session.activeProcess);
+                    ProotDistroManager pm = resolveProotManager();
+                    if (sr.exitCode == 0 && !sr.timedOut && pm != null) {
+                        pm.savePreferences(desktop, null);
+                        pm.recordDistroUsed(safeAlias);
+                    }
+                    return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                        .put("exit_code", sr.exitCode)
+                        .put("output", "[proot_setup_desktop: " + safeAlias + " -> " + desktop.toUpperCase(Locale.US)
+                            + " | exit " + sr.exitCode + (sr.timedOut ? " TIMEOUT" : "") + "]\n" + sr.output);
+                }
+
+                case "proot_install_app": {
+                    String alias = firstNonEmpty(args, "alias", "distro", "container", "target_distro");
+                    String appId = firstNonEmpty(args, "app_id", "app", "package", "name", "value");
+                    if (alias.isEmpty() || appId.isEmpty()) {
+                        return res.put("ok", false).put("output",
+                            "proot_install_app requires 'alias' (e.g. 'ubuntu') and 'app_id' (e.g. vscode, chromium, firefox, dev_suite, gimp, libreoffice, vlc, sec_tools).");
+                    }
+                    ProotDesktopAppCatalog.DesktopAppSpec spec = ProotDesktopAppCatalog.findById(appId);
+                    if (spec == null) {
+                        return res.put("ok", false).put("output",
+                            "Unknown desktop app_id '" + appId + "'. Call proot_list_distros to see valid app IDs or use proot_exec for custom apt/pacman/apk/dnf packages.");
+                    }
+                    String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+                    String script = ProotDesktopAppCatalog.buildInstallAppScript(safeAlias, spec.id);
+                    File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+                    ShellResult sr = mShellRunner.run(cwd, script, 300, session.cancelFlag, session.activeProcess);
+                    ProotDistroManager pm = resolveProotManager();
+                    if (sr.exitCode == 0 && !sr.timedOut && pm != null) {
+                        pm.recordDistroUsed(safeAlias);
+                        pm.recordAppUsed(spec.id);
+                    }
+                    return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                        .put("exit_code", sr.exitCode)
+                        .put("output", "[proot_install_app: " + spec.name + " -> " + safeAlias
+                            + " | exit " + sr.exitCode + (sr.timedOut ? " TIMEOUT" : "") + "]\n" + sr.output);
+                }
+
+                case "proot_desktop_control": {
+                    String action = firstNonEmpty(args, "action", "op", "mode", "command", "value").toLowerCase(Locale.US);
+                    if (action.isEmpty()) action = "status";
+                    ProotDistroManager pm = resolveProotManager();
+                    if ("status".equals(action)) {
+                        if (pm == null) {
+                            return res.put("ok", false).put("output", "PRootDistroManager is unavailable.");
+                        }
+                        JSONObject st = pm.getRuntimeStatus();
+                        return res.put("ok", true).put("output", st.toString(2));
+                    }
+                    File cwd = projectDir != null ? projectDir : new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+                    if ("stop".equals(action) || "kill".equals(action)) {
+                        String script = ProotDesktopPreset.buildStopDaemonsScript();
+                        ShellResult sr = mShellRunner.run(cwd, script, 30, session.cancelFlag, session.activeProcess);
+                        return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                            .put("exit_code", sr.exitCode)
+                            .put("output", "[proot_desktop_control: stop | exit " + sr.exitCode + "]\n" + sr.output);
+                    }
+                    if ("launch".equals(action) || "start".equals(action)) {
+                        String alias = firstNonEmpty(args, "alias", "distro", "container", "target_distro");
+                        if (alias.isEmpty()) {
+                            return res.put("ok", false).put("output",
+                                "proot_desktop_control launch requires 'alias' (e.g. 'ubuntu').");
+                        }
+                        String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+                        String desktop = ProotDesktopPreset.normalizeDesktop(firstNonEmpty(args, "desktop", "de", "desktop_env"));
+                        String gpu = ProotDesktopPreset.normalizeGpu(firstNonEmpty(args, "gpu", "gpu_profile"));
+                        boolean audio = args.optBoolean("audio", true);
+                        String apkPath = (mContext != null && mContext.getApplicationInfo() != null)
+                            ? mContext.getApplicationInfo().sourceDir : "";
+                        String nativeLibDir = (mContext != null && mContext.getApplicationInfo() != null)
+                            ? mContext.getApplicationInfo().nativeLibraryDir : "";
+                        String script = ProotDesktopPreset.buildEmbeddedX11LaunchScript(apkPath, nativeLibDir, safeAlias, desktop, gpu, audio);
+                        ShellResult sr = mShellRunner.run(cwd, script, 60, session.cancelFlag, session.activeProcess);
+                        if (sr.exitCode == 0 && !sr.timedOut && pm != null) {
+                            pm.savePreferences(desktop, gpu);
+                            pm.recordDistroUsed(safeAlias);
+                        }
+                        return res.put("ok", sr.exitCode == 0 && !sr.timedOut)
+                            .put("exit_code", sr.exitCode)
+                            .put("output", "[proot_desktop_control: launch " + safeAlias + " (" + desktop + ", gpu=" + gpu
+                                + ") | exit " + sr.exitCode + "]\n" + sr.output);
+                    }
+                    return res.put("ok", false).put("output",
+                        "Unsupported proot_desktop_control action '" + action + "'. Use 'status', 'launch', or 'stop'.");
+                }
+
                 default:
                     return res.put("ok", false).put("output", "Unknown tool: " + toolName
-                        + ". Available tools: list_files, search_code, read_file, write_file, edit_file, delete_file, download_file, run_termux_command, run_gradle_verify.");
+                        + ". Available tools: list_files, search_code, read_file, write_file, edit_file, delete_file, download_file, run_termux_command, run_gradle_verify, proot_list_distros, proot_install_distro, proot_exec, proot_setup_desktop, proot_install_app, proot_desktop_control.");
             }
         } catch (Exception e) {
             try {
@@ -819,13 +1043,21 @@ public final class AiAgentOrchestrator {
         }
     }
 
-    private static boolean isPrivilegedTool(@NonNull String toolName) {
+    private static boolean isPrivilegedTool(@NonNull String toolName, @NonNull JSONObject args) {
+        if ("proot_desktop_control".equals(toolName)) {
+            String act = firstNonEmpty(args, "action", "op", "mode", "command", "value").toLowerCase(Locale.US);
+            return !act.isEmpty() && !"status".equals(act);
+        }
         return "write_file".equals(toolName)
             || "edit_file".equals(toolName)
             || "delete_file".equals(toolName)
             || "download_file".equals(toolName)
             || "run_termux_command".equals(toolName)
-            || "run_gradle_verify".equals(toolName);
+            || "run_gradle_verify".equals(toolName)
+            || "proot_install_distro".equals(toolName)
+            || "proot_exec".equals(toolName)
+            || "proot_setup_desktop".equals(toolName)
+            || "proot_install_app".equals(toolName);
     }
 
     @Nullable
@@ -872,7 +1104,13 @@ public final class AiAgentOrchestrator {
             + "- delete_file: {\"path\": \"relative/path\"}\n"
             + "- download_file: {\"url\": \"https://...\", \"dest_path\": \"relative/path/in/project\"}\n"
             + "- run_termux_command: {\"command\": \"shell command run in project root with Termux PATH/JAVA_HOME/ANDROID_HOME\", \"timeout_sec\": 90}\n"
-            + "- run_gradle_verify: {\"task\": \":app:compileDebugJavaWithJavac\"}\n\n"
+            + "- run_gradle_verify: {\"task\": \":app:compileDebugJavaWithJavac\"}\n"
+            + "- proot_list_distros: {\"target_distro\": \"optional installed alias\"} (inspect installed PRoot Linux containers, modified presets, embedded X11/PulseAudio/VirGL status, and 1-tap desktop apps)\n"
+            + "- proot_install_distro: {\"alias\": \"ubuntu|debian|kali|alpine|archlinux|fedora or OCI image\", \"custom_name\": \"optional\", \"setup_desktop\": true, \"desktop\": \"xfce|lxqt|openbox\"}\n"
+            + "- proot_exec: {\"alias\": \"ubuntu\", \"command\": \"shell command inside PRoot Linux container\", \"timeout_sec\": 120}\n"
+            + "- proot_setup_desktop: {\"alias\": \"ubuntu\", \"desktop\": \"xfce|lxqt|openbox\"}\n"
+            + "- proot_install_app: {\"alias\": \"ubuntu\", \"app_id\": \"vscode|chromium|firefox|dev_suite|libreoffice|gimp|vlc|inkscape|krita|audacity|geany|blender|filezilla|thunderbird|evince|sqlitebrowser|qbittorrent|sec_tools\"}\n"
+            + "- proot_desktop_control: {\"action\": \"status|launch|stop\", \"alias\": \"ubuntu\", \"desktop\": \"xfce|lxqt|openbox\", \"gpu\": \"software|virgl|turnip\", \"audio\": true}\n\n"
             + "STRICT RESPONSE FORMAT:\n"
             + "Respond ONLY with a single valid JSON object (no prose outside JSON). Always nest parameters inside \"args\": {...}:\n"
             + "{\n"
@@ -1020,6 +1258,34 @@ public final class AiAgentOrchestrator {
             case "verify_build":
             case "gradle":
                 return "run_gradle_verify";
+            case "proot_list_distros":
+            case "list_proot_distros":
+            case "proot_list":
+            case "proot_status":
+            case "list_distros":
+                return "proot_list_distros";
+            case "proot_install_distro":
+            case "install_proot_distro":
+            case "proot_install":
+                return "proot_install_distro";
+            case "proot_exec":
+            case "proot_run":
+            case "run_proot_command":
+            case "linux_exec":
+                return "proot_exec";
+            case "proot_setup_desktop":
+            case "setup_proot_desktop":
+            case "proot_desktop_setup":
+                return "proot_setup_desktop";
+            case "proot_install_app":
+            case "install_proot_app":
+            case "proot_app_install":
+                return "proot_install_app";
+            case "proot_desktop_control":
+            case "proot_launch_desktop":
+            case "proot_stop_desktop":
+            case "proot_x11":
+                return "proot_desktop_control";
             default:
                 return norm;
         }
@@ -1102,6 +1368,10 @@ public final class AiAgentOrchestrator {
                 case "list_files": out.put("dir", value); break;
                 case "search_code": out.put("query", value); break;
                 case "run_gradle_verify": out.put("task", value); break;
+                case "proot_list_distros": out.put("target_distro", value); break;
+                case "proot_install_distro":
+                case "proot_setup_desktop": out.put("alias", value); break;
+                case "proot_desktop_control": out.put("action", value); break;
                 default: out.put("value", value); break;
             }
         } catch (Exception ignored) {
@@ -1258,6 +1528,12 @@ public final class AiAgentOrchestrator {
             case "download_file": return "⬇ Download -> " + firstNonEmpty(args, "dest_path", "path", "file_path", "destination", "output_path");
             case "run_termux_command": return "⌘ Termux: " + truncate(firstNonEmpty(args, "command", "cmd", "shell_command", "bash_command", "script"), 72);
             case "run_gradle_verify": return "⚙ Gradle: " + firstNonEmpty(args, "task", "gradle_task", "command");
+            case "proot_list_distros": return "🐧 PRoot: List distros & X11 status";
+            case "proot_install_distro": return "🐧 PRoot Install: " + firstNonEmpty(args, "alias", "distro", "image", "oci_image", "name");
+            case "proot_exec": return "🐧 PRoot [" + firstNonEmpty(args, "alias", "distro", "container") + "]: " + truncate(firstNonEmpty(args, "command", "cmd", "script"), 60);
+            case "proot_setup_desktop": return "🖥 PRoot Setup Desktop: " + firstNonEmpty(args, "alias", "distro") + " (" + ProotDesktopPreset.normalizeDesktop(firstNonEmpty(args, "desktop", "de")) + ")";
+            case "proot_install_app": return "📦 PRoot App: " + firstNonEmpty(args, "app_id", "app", "name") + " -> " + firstNonEmpty(args, "alias", "distro");
+            case "proot_desktop_control": return "🖥 PRoot X11: " + firstNonEmpty(args, "action", "op", "mode") + (firstNonEmpty(args, "alias", "distro").isEmpty() ? "" : (" (" + firstNonEmpty(args, "alias", "distro") + ")"));
             default: return "🔧 " + tool;
         }
     }

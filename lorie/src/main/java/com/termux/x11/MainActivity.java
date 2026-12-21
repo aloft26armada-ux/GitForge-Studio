@@ -856,6 +856,20 @@ public class MainActivity extends AppCompatActivity {
 
         app.onActivityResumed(this);
 
+        // Consume any newly arrived X11 server binder or trigger reconnection/surface resend on resume
+        // so returning to the embedded X11 screen after relaunching PRoot never sticks on a black screen.
+        IBinder pendingConnection = app.pendingConnections.remove(tag);
+        if (pendingConnection != null) {
+            connectToService(pendingConnection);
+        } else if (service != null && !service.asBinder().isBinderAlive()) {
+            disconnectService();
+            tryConnect();
+        } else if (!getLorieView().connected()) {
+            tryConnect();
+        } else {
+            getLorieView().sendSurface();
+        }
+
         orientationListener.enable();
         setTerminalToolbarView();
         getLorieView().requestFocus();

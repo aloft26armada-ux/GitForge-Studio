@@ -115,9 +115,25 @@ html, body {
 }
 
 .sidebar-footer {
-  display: flex; gap: 6px; padding-top: 10px;
+  display: flex; flex-direction: column; gap: 6px; padding-top: 10px;
   border-top: 1px solid var(--line-color);
   box-shadow: 0 -1px 8px -2px var(--line-glow);
+}
+.sidebar-footer-row {
+  display: flex; gap: 6px; width: 100%;
+}
+.sidebar-footer-row .btn {
+  flex: 1; justify-content: center;
+}
+.sidebar-footer-proot {
+  width: 100%; justify-content: center; gap: 8px;
+}
+.sidebar-footer-proot.active {
+  background: rgba(0, 240, 255, 0.12);
+  color: var(--accent);
+  font-weight: 700;
+  border-color: var(--border);
+  box-shadow: 0 0 10px var(--neon-glow-soft), inset 0 0 6px var(--neon-glow-inset);
 }
 
 .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--bg); }
@@ -1596,4 +1612,100 @@ html[data-theme="light"] .www-head strong { color: #be123c; }
     box-shadow: 2px 0 24px var(--neon-glow-soft);
   }
   .sidebar.open { left: 0; }
+}
+
+
+/* Linux PRoot Distro Manager & 1-Tap Desktop Apps Grid */
+.proot-chip.active {
+  background: rgba(0, 240, 255, 0.16);
+  border-color: var(--neon);
+  color: var(--text);
+}
+.proot-audio-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  padding: 0 6px;
+}
+.proot-distro-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.proot-distro-row.installed {
+  border-color: rgba(0, 240, 255, 0.45);
+}
+.proot-distro-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.proot-distro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proot-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (min-width: 900px) {
+  .proot-apps-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 420px) {
+  .proot-apps-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.proot-app-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 12px 8px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.proot-app-tile:hover {
+  border-color: var(--neon);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+.proot-app-tile.installed {
+  border-color: rgba(52, 245, 168, 0.55);
+}
+.proot-app-icon {
+  font-size: 24px;
+  line-height: 1;
+}
+.proot-app-name {
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.proot-app-cat {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.proot-console-pre {
+  min-height: 180px;
+  max-height: 300px;
+  overflow-y: auto;
+  font-size: 11px;
 }

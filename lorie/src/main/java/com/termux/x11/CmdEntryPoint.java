@@ -24,10 +24,15 @@ import androidx.annotation.Keep;
 
 import dalvik.annotation.optimization.CriticalNative;
 
+import java.io.File;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 @Keep @SuppressLint({"StaticFieldLeak", "UnsafeDynamicallyLoadedCode"})
 public class CmdEntryPoint extends ICmdEntryInterface.Stub {
@@ -55,10 +60,26 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
         if (args.length > 0 && "--client-info".equals(args[0]))
             System.exit(printClientInfo(args) ? 0 : 1);
 
-        initEntryPoint();
-        android.util.Log.i("CmdEntryPoint", "commit " + BuildConfig.COMMIT);
-        handler.post(() -> new CmdEntryPoint(args));
-        Looper.loop();
+        try {
+            initEntryPoint();
+            android.util.Log.i("CmdEntryPoint", "commit " + BuildConfig.COMMIT);
+            handler.post(() -> {
+                try {
+                    new CmdEntryPoint(args);
+                } catch (Throwable t) {
+                    Log.e("CmdEntryPoint", "CmdEntryPoint startup error", t);
+                    t.printStackTrace(System.err);
+                    System.err.flush();
+                    System.exit(1);
+                }
+            });
+            Looper.loop();
+        } catch (Throwable t) {
+            Log.e("CmdEntryPoint", "Fatal error in CmdEntryPoint.main", t);
+            t.printStackTrace(System.err);
+            System.err.flush();
+            System.exit(1);
+        }
     }
 
     CmdEntryPoint(String[] args) {
@@ -302,18 +323,84 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     private static void initEntryPoint() {
         ctx = createContext();
 
-        String path = "lib/" + (android.os.Process.is64Bit() ? Build.SUPPORTED_64_BIT_ABIS[0] : Build.SUPPORTED_32_BIT_ABIS[0]) + "/libXlorie.so";
-        ClassLoader loader = CmdEntryPoint.class.getClassLoader();
-        URL res = loader != null ? loader.getResource(path) : null;
-        String libPath = res != null ? res.getFile().replace("file:", "") : null;
-        if (libPath != null) {
-            try {
-                System.load(libPath);
-            } catch (Exception e) {
-                Log.e("CmdEntryPoint", "Failed to dlopen " + libPath, e);
-                System.err.println("Failed to load native library.");
-                System.exit(134);
+        boolean is64 = android.os.Process.is64Bit();
+        String primaryAbi = is64
+            ? (Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "arm64-v8a")
+            : (Build.SUPPORTED_32_BIT_ABIS.length > 0 ? Build.SUPPORTED_32_BIT_ABIS[0] : "armeabi-v7a");
+
+        Set<String> candidates = new LinkedHashSet<>();
+
+        // 1. Explicit native library directory passed by GitForge Studio / launcher
+        String envNativeDir = System.getenv("TERMUX_X11_NATIVE_LIB_DIR");
+        if (envNativeDir != null && !envNativeDir.trim().isEmpty()) {
+            File f = new File(envNativeDir.trim(), "libXlorie.so");
+            if (f.isFile()) candidates.add(f.getAbsolutePath());
+        }
+
+        // 2. Extracted native libraries beside the APK (required when useLegacyPackaging=true compresses APK .so files!)
+        String apk = apkPath();
+        if (apk == null) {
+            String cp = System.getenv("CLASSPATH");
+            if (cp != null && !cp.trim().isEmpty()) {
+                apk = cp.split(File.pathSeparator)[0].trim();
             }
         }
+        if (apk != null && !apk.isEmpty()) {
+            File apkParent = new File(apk).getParentFile();
+            if (apkParent != null && apkParent.isDirectory()) {
+                String[] abiSubdirs = is64
+                    ? new String[]{"lib/arm64", "lib/arm64-v8a", "lib/x86_64", "lib/" + primaryAbi}
+                    : new String[]{"lib/arm", "lib/armeabi-v7a", "lib/x86", "lib/" + primaryAbi};
+                for (String sub : abiSubdirs) {
+                    File f = new File(apkParent, sub + "/libXlorie.so");
+                    if (f.isFile()) candidates.add(f.getAbsolutePath());
+                }
+            }
+        }
+
+        // 3. PackageManager nativeLibraryDir lookup via system context
+        if (ctx != null) {
+            try {
+                String pmNativeDir = ctx.getPackageManager()
+                    .getApplicationInfo(BuildConfig.APPLICATION_ID, 0).nativeLibraryDir;
+                if (pmNativeDir != null && !pmNativeDir.isEmpty()) {
+                    File f = new File(pmNativeDir, "libXlorie.so");
+                    if (f.isFile()) candidates.add(f.getAbsolutePath());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 4. Fallback: direct APK entry (<apk>!/lib/<abi>/libXlorie.so) for uncompressed APKs
+        String path = "lib/" + primaryAbi + "/libXlorie.so";
+        ClassLoader loader = CmdEntryPoint.class.getClassLoader();
+        URL res = loader != null ? loader.getResource(path) : null;
+        String jarLibPath = res != null ? res.getFile().replace("file:", "") : null;
+        if (jarLibPath != null && !jarLibPath.isEmpty()) {
+            candidates.add(jarLibPath);
+        }
+
+        List<String> errors = new ArrayList<>();
+        for (String cand : candidates) {
+            try {
+                System.load(cand);
+                Log.i("CmdEntryPoint", "Loaded libXlorie.so from " + cand);
+                return;
+            } catch (Throwable t) {
+                String msg = cand + " -> " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                Log.w("CmdEntryPoint", "Failed to dlopen " + msg);
+                errors.add(msg);
+            }
+        }
+
+        System.err.println("Failed to load native library libXlorie.so. Tried:");
+        for (String err : errors) {
+            System.err.println("  - " + err);
+        }
+        if (candidates.isEmpty()) {
+            System.err.println("  (no libXlorie.so candidate found; apk=" + apk + ", abi=" + primaryAbi + ")");
+        }
+        System.err.flush();
+        System.exit(134);
     }
 }

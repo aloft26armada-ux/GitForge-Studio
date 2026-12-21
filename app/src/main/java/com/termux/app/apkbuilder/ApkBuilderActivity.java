@@ -54,6 +54,8 @@ import androidx.core.content.FileProvider;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.app.TermuxInstaller;
+import com.termux.app.TermuxService;
+import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONObject;
 
@@ -1218,6 +1220,53 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
                 Intent i = new Intent(ApkBuilderActivity.this, TermuxActivity.class);
                 i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                 startActivity(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void openEmbeddedX11() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(ApkBuilderActivity.this, com.termux.x11.MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    startActivity(i);
+                } catch (Exception e) {
+                    Toast.makeText(ApkBuilderActivity.this,
+                        "Could not open embedded X11 display: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openProotShell(@NonNull String alias) {
+            final String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
+            runOnUiThread(() -> {
+                try {
+                    File shBin = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "sh");
+                    if (shBin.isFile()) {
+                        Intent svc = new Intent(ApkBuilderActivity.this, TermuxService.class);
+                        svc.setAction(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.ACTION_SERVICE_EXECUTE);
+                        svc.setData(Uri.fromFile(shBin));
+                        svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_ARGUMENTS,
+                            new String[]{"-c", "proot-distro login " + ProotDesktopPreset.shQuote(safeAlias)
+                                + " --shared-tmp --bind /sdcard:/sdcard; echo ''; echo '[PRoot shell exited]'; exec bash"});
+                        svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_WORKDIR, TermuxConstants.TERMUX_HOME_DIR_PATH);
+                        svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_BACKGROUND, false);
+                        svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SESSION_ACTION,
+                            String.valueOf(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_SWITCH_TO_NEW_SESSION_AND_OPEN_ACTIVITY));
+                        svc.putExtra(TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SHELL_NAME, "PRoot: " + safeAlias);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(svc);
+                        } else {
+                            startService(svc);
+                        }
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+                Intent fallback = new Intent(ApkBuilderActivity.this, TermuxActivity.class);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                startActivity(fallback);
             });
         }
 
