@@ -494,22 +494,6 @@ public final class ProjectManagerAndScaffolder {
     }
 
     @NonNull
-    public JSONObject loadVisualSchema(@NonNull File projectDir, @NonNull String appName) {
-        File f = new File(projectDir, ".apkbuilder/screens.json");
-        if (f.isFile()) {
-            try {
-                return new JSONObject(BuildRequirementDetector.readFileQuietly(f));
-            } catch (Exception ignored) {
-            }
-        }
-        try {
-            return createDefaultVisualSchema(appName, "kotlin_xml");
-        } catch (Exception e) {
-            return new JSONObject();
-        }
-    }
-
-    @NonNull
     public JSONObject createDefaultVisualSchema(@NonNull String appName, @NonNull String templateId) throws Exception {
         JSONArray comps = new JSONArray();
         comps.put(makeComponent("toolbar_main", "Toolbar", appName, "match_parent", "wrap_content"));

@@ -79,10 +79,6 @@ public enum BuildPipelineState {
         return this == SUCCESS || this == FAILED || this == CANCELLED;
     }
 
-    public boolean isPreBuildStage() {
-        return ordinal() < READY_TO_BUILD.ordinal();
-    }
-
     public boolean canTransitionTo(@NonNull BuildPipelineState next) {
         Set<BuildPipelineState> allowed = ALLOWED_TRANSITIONS.get(this);
         return allowed != null && allowed.contains(next);
@@ -99,12 +95,4 @@ public enum BuildPipelineState {
         return next;
     }
 
-    @NonNull
-    public static BuildPipelineState fromName(@NonNull String name) {
-        try {
-            return BuildPipelineState.valueOf(name);
-        } catch (Exception ignored) {
-            return CREATED;
-        }
-    }
 }

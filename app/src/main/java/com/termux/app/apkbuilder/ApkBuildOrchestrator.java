@@ -14,7 +14,6 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -134,7 +133,6 @@ public final class ApkBuildOrchestrator {
     private volatile boolean mTurboWarmDaemon = true;
     private volatile boolean mTurboParallel = true;
     private volatile boolean mTurboConfigCache = true;
-    private volatile boolean mTurboDebugDeviceFilter = true;
     private volatile boolean mTurboAssetHotRepackage = true;
 
     public static ApkBuildOrchestrator getInstance(@NonNull Context context) {
@@ -169,26 +167,18 @@ public final class ApkBuildOrchestrator {
         }
     }
 
-    public long getBuildTimeoutSeconds() { return mBuildTimeoutSeconds; }
     public void setBuildTimeoutSeconds(long seconds) { this.mBuildTimeoutSeconds = Math.max(60L, seconds); }
     public void setPreferOfflineWhenCached(boolean prefer) { this.mPreferOfflineWhenCached = prefer; }
-    public boolean isPreferOfflineWhenCached() { return mPreferOfflineWhenCached; }
     public void setTurboWarmDaemon(boolean enabled) { this.mTurboWarmDaemon = enabled; }
-    public boolean isTurboWarmDaemon() { return mTurboWarmDaemon; }
     public void setTurboParallel(boolean enabled) { this.mTurboParallel = enabled; }
-    public boolean isTurboParallel() { return mTurboParallel; }
     public void setTurboConfigCache(boolean enabled) { this.mTurboConfigCache = enabled; }
-    public boolean isTurboConfigCache() { return mTurboConfigCache; }
-    public void setTurboDebugDeviceFilter(boolean enabled) { this.mTurboDebugDeviceFilter = enabled; }
-    public boolean isTurboDebugDeviceFilter() { return mTurboDebugDeviceFilter; }
     public void setTurboAssetHotRepackage(boolean enabled) { this.mTurboAssetHotRepackage = enabled; }
-    public boolean isTurboAssetHotRepackage() { return mTurboAssetHotRepackage; }
 
     @NonNull
     public TurboBuildAccelerator.TurboConfig getTurboConfig() {
         return new TurboBuildAccelerator.TurboConfig(
             mTurboWarmDaemon, mTurboParallel, mTurboConfigCache,
-            mTurboDebugDeviceFilter, mTurboAssetHotRepackage,
+            mTurboAssetHotRepackage,
             TurboBuildAccelerator.resolveOptimalWorkers());
     }
 
@@ -538,7 +528,7 @@ public final class ApkBuildOrchestrator {
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.ANALYZING_REQUIREMENTS, "ANALYZING",
                 "Inspecting Gradle, AGP, JDK, Android SDK, native tools, and project dependencies");
-            sink.log("PIPELINE", "Analyzing project: " + project.optString("name") + " (GitForge Engine: fix90)");
+            sink.log("PIPELINE", "Analyzing project: " + project.optString("name") + " (GitForge Engine: fix91)");
 
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.GENERATING_MANIFEST, "GENERATING_MANIFEST",
@@ -606,7 +596,7 @@ public final class ApkBuildOrchestrator {
                 && TurboBuildAccelerator.isProjectKnownConfigCacheIncompatible(turboMetaDir, ctrl.projectId, projectDir);
             TurboBuildAccelerator.TurboConfig turboCfg = skipCcForProject
                 ? new TurboBuildAccelerator.TurboConfig(baseTurbo.warmDaemon, baseTurbo.parallelExecution, false,
-                    baseTurbo.debugDeviceFilter, baseTurbo.assetHotRepackage, baseTurbo.maxWorkers)
+                    baseTurbo.assetHotRepackage, baseTurbo.maxWorkers)
                 : baseTurbo;
             if (skipCcForProject) {
                 sink.log("TURBO", "Remembered configuration-cache incompatibility for this project — launching directly with --no-configuration-cache.");
@@ -688,7 +678,7 @@ public final class ApkBuildOrchestrator {
             long buildCompletedMs = System.currentTimeMillis();
             String timestampedName = buildTimestampedArtifactName(compiledArtifact.getName(), outputFormat, buildCompletedMs);
             File finalArtifact = new File(outDir, timestampedName);
-            copyFile(compiledArtifact, finalArtifact);
+            ApkBuilderUtils.copyFile(compiledArtifact, finalArtifact);
 
             if ("release".equals(buildType)) {
                 checkCancelled(ctrl);
@@ -926,14 +916,7 @@ public final class ApkBuildOrchestrator {
         return base + "_" + stamp + ext;
     }
 
-    private static void copyFile(@NonNull File src, @NonNull File dst) throws IOException {
-        try (FileInputStream fis = new FileInputStream(src); FileOutputStream fos = new FileOutputStream(dst)) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
-            fos.flush();
-        }
-    }
+
 
     public static final class RealTermuxGradleCompiler implements GradleCompilerBackend {
         @NonNull
@@ -987,12 +970,10 @@ public final class ApkBuildOrchestrator {
 
             TurboBuildAccelerator.TurboConfig turboCfg = TurboBuildAccelerator.TurboConfig.fromJson(manifest.optJSONObject("turbo_config"));
             List<String> args = TurboBuildAccelerator.buildTurboGradleArgs(
-                execPrefix, task, buildType, outputFormat, canUseGradleOffline, resolvedAapt2Path,
-                turboCfg, TurboBuildAccelerator.detectPrimaryDeviceAbi(), TurboBuildAccelerator.detectTargetDebugDeviceApi());
+                execPrefix, task, buildType, outputFormat, canUseGradleOffline, resolvedAapt2Path, turboCfg);
             logSink.log("TURBO", "Turbo Gradle flags active: daemon=" + turboCfg.warmDaemon
                 + ", parallel=" + turboCfg.parallelExecution + " (workers=" + turboCfg.maxWorkers + ")"
-                + ", configCache=" + turboCfg.configurationCache
-                + ", debugAbiFilter=" + (turboCfg.debugDeviceFilter && "debug".equalsIgnoreCase(buildType)));
+                + ", configCache=" + turboCfg.configurationCache);
 
             String sdkDir = buildEnv.get("ANDROID_HOME");
             if (sdkDir != null && !sdkDir.isEmpty()) {

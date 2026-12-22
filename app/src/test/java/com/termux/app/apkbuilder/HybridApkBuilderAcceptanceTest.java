@@ -1216,38 +1216,13 @@ public class HybridApkBuilderAcceptanceTest {
         assertEquals("deepseek-coder", dsDetect.getString("recommended_model"));
         assertEquals("gemini", ai.getPublicAiConfig("user_a").getJSONObject("config").getString("provider"));
 
-        // 4. End-to-end Build-Aware Coding & Fix Agent: inspect file from compiler error -> surgical diff -> apply -> rollback
-        JSONObject proj = mProjects.createProject("user_a", "FixAgentApp", "com.test.fix", "java", "xml", "kotlin_xml", null);
-        File projDir = new File(proj.getString("source_location"));
-        File helperFile = new File(projDir, "app/src/main/java/com/test/Helper.java");
-        String origCode = "package com.test;\nclass Helper {\n    int f(String studioBgHex) {\n        int parsedBg = TerminalColors.parse(studioBgHex);\n        return parsedBg;\n    }\n}\n";
-        ProjectManagerAndScaffolder.writeText(helperFile, origCode);
-
-        String buildErr = helperFile.getAbsolutePath() + ":4: error: parse(String) is not public in TerminalColors";
-        JSONObject agentRes = ai.runCodingAgent("user_a", new JSONObject()
-            .put("project_id", proj.getString("id"))
-            .put("mode", "fix_build")
-            .put("build_log", buildErr));
-        assertTrue(agentRes.getBoolean("ok"));
-        assertTrue("Agent must inspect failing file before proposing patches", sawProjectFileInPrompt.get());
-        org.json.JSONArray patches = agentRes.getJSONArray("patches");
-        assertEquals(1, patches.length());
-        assertEquals("VALID", patches.getJSONObject(0).getString("status"));
-        assertTrue(patches.getJSONObject(0).getBoolean("applicable"));
-        assertTrue(patches.getJSONObject(0).getString("diff_preview").contains("+ int parsedBg = Color.parseColor(studioBgHex);"));
-
-        // Apply patch atomically
-        JSONObject applyRes = ai.applyPatches("user_a", proj.getString("id"), patches);
-        assertTrue(applyRes.getBoolean("ok"));
-        assertEquals(1, applyRes.getInt("applied_count"));
-        String updatedCode = BuildRequirementDetector.readFileQuietly(helperFile);
-        assertTrue(updatedCode.contains("Color.parseColor(studioBgHex)"));
-        assertFalse(updatedCode.contains("TerminalColors.parse(studioBgHex)"));
-
-        // Rollback patch restores exact original file content
-        JSONObject rbRes = ai.rollbackPatches("user_a", applyRes.getString("patch_batch_id"));
-        assertTrue(rbRes.getBoolean("ok"));
-        assertEquals(origCode, BuildRequirementDetector.readFileQuietly(helperFile));
+        // 4. Unified diff preview helper remains intact for AiAgentOrchestrator
+        String diff = AiAppAssistantEngine.buildUnifiedDiffPreview(
+            "app/src/main/java/com/test/Helper.java",
+            "int parsedBg = TerminalColors.parse(studioBgHex);",
+            "int parsedBg = Color.parseColor(studioBgHex);");
+        assertTrue(diff.contains("- int parsedBg = TerminalColors.parse(studioBgHex);"));
+        assertTrue(diff.contains("+ int parsedBg = Color.parseColor(studioBgHex);"));
 
         // Disconnect wipes user_a key without touching user_b
         ai.disconnectAiConfig("user_a");
@@ -2327,11 +2302,11 @@ public class HybridApkBuilderAcceptanceTest {
 
     @Test
     public void test41_fix75TurboIncrementalGradleFlagsFallbackAndAssetHotRepackage() throws Exception {
-        // 1. Verify Debug Turbo Gradle args include warm daemon, parallel, VFS watch, config cache & device ABI/API
-        TurboBuildAccelerator.TurboConfig cfg = new TurboBuildAccelerator.TurboConfig(true, true, true, true, true, 4);
+        // 1. Verify Debug Turbo Gradle args include warm daemon, parallel, VFS watch, config cache & testOnly=false
+        TurboBuildAccelerator.TurboConfig cfg = new TurboBuildAccelerator.TurboConfig(true, true, true, true, 4);
         List<String> dbgArgs = TurboBuildAccelerator.buildTurboGradleArgs(
             java.util.Arrays.asList("/bin/sh", "./gradlew"), ":app:assembleDebug", "debug", "apk",
-            true, "/usr/bin/aapt2", cfg, "arm64-v8a", 34);
+            true, "/usr/bin/aapt2", cfg);
         assertTrue(dbgArgs.contains("--daemon"));
         assertTrue(dbgArgs.contains("--parallel"));
         assertTrue(dbgArgs.contains("--max-workers=4"));
@@ -2339,18 +2314,13 @@ public class HybridApkBuilderAcceptanceTest {
         assertTrue(dbgArgs.contains("--configuration-cache"));
         assertTrue(dbgArgs.contains("-Dorg.gradle.vfs.watch=true"));
         assertTrue(dbgArgs.contains("-Pandroid.injected.testOnly=false"));
-        assertFalse("Must NEVER pass -Pandroid.injected.build.api (triggers android:testOnly=true)",
-            dbgArgs.contains("-Pandroid.injected.build.api=34"));
-        assertFalse("Must NEVER pass -Pandroid.injected.build.abi (triggers IDE-mode packaging)",
-            dbgArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
         assertTrue(dbgArgs.contains("-Pandroid.aapt2FromMavenOverride=/usr/bin/aapt2"));
 
-        // 2. Verify Release builds NEVER inject Debug device ABI/API filters
+        // 2. Verify Release builds omit debug-only flags cleanly
         List<String> relArgs = TurboBuildAccelerator.buildTurboGradleArgs(
             java.util.Collections.singletonList("./gradlew"), ":app:assembleRelease", "release", "apk",
-            false, null, cfg, "arm64-v8a", 34);
-        assertFalse(relArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
-        assertFalse(relArgs.contains("-Pandroid.injected.build.api=34"));
+            false, null, cfg);
+        assertFalse(relArgs.contains("-Pandroid.injected.testOnly=false"));
 
         // 3. Verify configuration-cache failure detection & safe stripping fallback
         assertTrue(TurboBuildAccelerator.isConfigurationCacheFailure("Configuration cache problems found in this build."));
@@ -3138,7 +3108,7 @@ public class HybridApkBuilderAcceptanceTest {
         TurboBuildAccelerator.TurboConfig cfg = TurboBuildAccelerator.TurboConfig.defaults();
         List<String> dbgArgs = TurboBuildAccelerator.buildTurboGradleArgs(
             java.util.Collections.singletonList("./gradlew"), ":app:assembleDebug", "debug", "apk",
-            false, null, cfg, "arm64-v8a", 35);
+            false, null, cfg);
         assertTrue(dbgArgs.contains("-Pandroid.injected.testOnly=false"));
         for (String a : dbgArgs) {
             assertFalse("IDE build.api property causes INSTALL_FAILED_TEST_ONLY: " + a,
@@ -3189,5 +3159,30 @@ public class HybridApkBuilderAcceptanceTest {
         JSONObject badQa = ApkQualityAndAlignmentAnalyzer.analyze(badArscApk, "apk", null);
         assertTrue(badQa.getBoolean("resources_arsc_compressed"));
         assertTrue(badQa.getJSONArray("warnings").toString().contains("RESOURCES_ARSC_COMPRESSED"));
+    }
+
+    @Test
+    public void test55_fix91ConsolidatedApkBuilderUtilsAndCleanupVerification() throws Exception {
+        // 1. Hex, SHA-256, copyFile, readFileBytes & deleteRecursively
+        File utilDir = new File(mTempRoot, "utils_test_dir");
+        File src = new File(utilDir, "sample.txt");
+        File dst = new File(utilDir, "sub/copied.txt");
+        ProjectManagerAndScaffolder.writeText(src, "gitforge-fix91");
+        ApkBuilderUtils.copyFile(src, dst);
+        assertEquals("gitforge-fix91", new String(ApkBuilderUtils.readFileBytes(dst), StandardCharsets.UTF_8));
+        assertEquals(ApkBuilderUtils.computeFileSha256(src), ApkBuilderUtils.computeFileSha256(dst));
+        assertEquals(64, ApkBuilderUtils.computeFileSha256(src).length());
+        assertEquals("0a0bff", ApkBuilderUtils.toHex(new byte[]{0x0a, 0x0b, (byte) 0xff}));
+        assertTrue(ApkBuilderUtils.deleteRecursively(utilDir));
+        assertFalse(utilDir.exists());
+
+        // 2. Safe JSON parsing, truncation & secret redaction
+        assertEquals("v1", ApkBuilderUtils.parseJsonObjectSafe("{\"k\":\"v1\"}").optString("k"));
+        assertEquals(0, ApkBuilderUtils.parseJsonObjectSafe("not-json").length());
+        assertEquals(2, ApkBuilderUtils.parseJsonArraySafe("[1,2]").length());
+        assertEquals(0, ApkBuilderUtils.parseJsonArraySafe("{bad}").length());
+        assertEquals("hello…", ApkBuilderUtils.truncate("hello world", 5));
+        assertEquals("short", ApkBuilderUtils.truncate("short", 10));
+        assertEquals("key=***REDACTED*** ok", ApkBuilderUtils.redactSecrets("key=superSecret123 ok", "superSecret123"));
     }
 }

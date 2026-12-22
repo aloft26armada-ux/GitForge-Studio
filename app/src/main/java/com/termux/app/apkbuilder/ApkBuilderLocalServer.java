@@ -306,7 +306,6 @@ public final class ApkBuilderLocalServer {
         mOrchestrator.setTurboWarmDaemon(sp.getBoolean("turbo_warm_daemon", true));
         mOrchestrator.setTurboParallel(sp.getBoolean("turbo_parallel", true));
         mOrchestrator.setTurboConfigCache(sp.getBoolean("turbo_config_cache", true));
-        mOrchestrator.setTurboDebugDeviceFilter(sp.getBoolean("turbo_debug_device_filter", true));
         mOrchestrator.setTurboAssetHotRepackage(sp.getBoolean("turbo_asset_hot_repackage", true));
         mAiAgent.setDefaultMaxStepsPerTurn(sp.getInt("ai_max_steps_per_turn", AiAgentOrchestrator.DEFAULT_MAX_STEPS_PER_TURN));
         mAiAgent.setDefaultMaxTokensPerTurn(sp.getInt("ai_max_tokens_per_turn", AiAgentOrchestrator.DEFAULT_MAX_TOKENS_PER_TURN));
@@ -653,17 +652,7 @@ public final class ApkBuilderLocalServer {
                     return new JSONObject().put("ok", true)
                         .put("hits", mProjects.searchInProject(projDir, q, rep, caseSens, useRegex));
                 }
-                if ("GET".equals(method) && "/visual".equals(sub)) {
-                    return new JSONObject().put("ok", true)
-                        .put("schema", mProjects.loadVisualSchema(projDir, proj.optString("name")));
-                }
-                if ("POST".equals(method) && "/visual".equals(sub)) {
-                    JSONObject schema = body.optJSONObject("schema");
-                    if (schema == null) return err(400, "Missing visual schema");
-                    boolean approved = body.optBoolean("overwrite_approved", false);
-                    return mProjects.saveVisualSchemaAndGenerate(
-                        projDir, proj.optString("package_name"), proj.optString("language", "kotlin"), schema, approved);
-                }
+
                 if ("POST".equals(method) && "/analyze".equals(sub)) {
                     String bType = body.optString("build_type", "debug");
                     String fmt = body.optString("output_format", "apk");
@@ -761,8 +750,7 @@ public final class ApkBuilderLocalServer {
                 }
                 return mOrchestrator.stopGradleDaemons(projDir);
             }
-            if (("POST".equals(method) && "/api/builds/clear-history".equals(path))
-                    || ("DELETE".equals(method) && "/api/builds/history".equals(path))) {
+            if ("POST".equals(method) && "/api/builds/clear-history".equals(path)) {
                 return mOrchestrator.clearAllBuildHistoryAndArtifacts(ownerId, mSigning);
             }
             if (path.startsWith("/api/builds/")) {
@@ -918,30 +906,11 @@ public final class ApkBuilderLocalServer {
             if ("POST".equals(method) && "/api/ai/config".equals(path)) {
                 return mAiEngine.saveAiConfig(ownerId, body);
             }
-            if (("DELETE".equals(method) && "/api/ai/config".equals(path))
-                    || ("POST".equals(method) && "/api/ai/disconnect".equals(path))) {
+            if ("POST".equals(method) && "/api/ai/disconnect".equals(path)) {
                 return mAiEngine.disconnectAiConfig(ownerId);
             }
             if ("POST".equals(method) && "/api/ai/detect-models".equals(path)) {
                 return mAiEngine.detectAndFetchModels(ownerId, body);
-            }
-            if ("POST".equals(method) && "/api/ai/code".equals(path)) {
-                String bId = body.optString("build_job_id", "");
-                if (body.optString("build_log", "").isEmpty() && !bId.isEmpty()) {
-                    body.put("build_log", mOrchestrator.readBuildLog(bId));
-                }
-                return mAiEngine.runCodingAgent(ownerId, body);
-            }
-            if ("POST".equals(method) && "/api/ai/apply-patches".equals(path)) {
-                JSONArray patches = body.optJSONArray("patches");
-                return mAiEngine.applyPatches(
-                    ownerId,
-                    body.optString("project_id", ""),
-                    patches != null ? patches : new JSONArray()
-                );
-            }
-            if ("POST".equals(method) && "/api/ai/rollback-patches".equals(path)) {
-                return mAiEngine.rollbackPatches(ownerId, body.optString("patch_batch_id", ""));
             }
             // Modular Android Skill Packs Catalog for AI Agent
             if ("GET".equals(method) && "/api/ai/skills".equals(path)) {
@@ -1038,13 +1007,11 @@ public final class ApkBuilderLocalServer {
                     .put("turbo_warm_daemon", sp.getBoolean("turbo_warm_daemon", true))
                     .put("turbo_parallel", sp.getBoolean("turbo_parallel", true))
                     .put("turbo_config_cache", sp.getBoolean("turbo_config_cache", true))
-                    .put("turbo_debug_device_filter", sp.getBoolean("turbo_debug_device_filter", true))
                     .put("turbo_asset_hot_repackage", sp.getBoolean("turbo_asset_hot_repackage", true))
                     .put("ai_max_steps_per_turn", sp.getInt("ai_max_steps_per_turn", AiAgentOrchestrator.DEFAULT_MAX_STEPS_PER_TURN))
                     .put("ai_max_tokens_per_turn", sp.getInt("ai_max_tokens_per_turn", AiAgentOrchestrator.DEFAULT_MAX_TOKENS_PER_TURN))
                     .put("gradle_daemon_running", TurboBuildAccelerator.isGradleDaemonRunning())
-                    .put("gemini_model", sp.getString("gemini_model", "gemini-2.5-flash"))
-                    .put("has_gemini_api_key", !sp.getString("gemini_api_key", "").isEmpty())
+                    .put("ai_connected", mAiEngine.hasConfiguredApiKey(ownerId))
                     .put("cache_root", mCache.getCacheRoot().getAbsolutePath())
                     .put("projects_root", mProjects.getProjectsRoot().getAbsolutePath());
             }
@@ -1075,25 +1042,11 @@ public final class ApkBuilderLocalServer {
                 if (body.has("turbo_warm_daemon")) ed.putBoolean("turbo_warm_daemon", body.optBoolean("turbo_warm_daemon", true));
                 if (body.has("turbo_parallel")) ed.putBoolean("turbo_parallel", body.optBoolean("turbo_parallel", true));
                 if (body.has("turbo_config_cache")) ed.putBoolean("turbo_config_cache", body.optBoolean("turbo_config_cache", true));
-                if (body.has("turbo_debug_device_filter")) ed.putBoolean("turbo_debug_device_filter", body.optBoolean("turbo_debug_device_filter", true));
                 if (body.has("turbo_asset_hot_repackage")) ed.putBoolean("turbo_asset_hot_repackage", body.optBoolean("turbo_asset_hot_repackage", true));
                 if (body.has("ai_max_steps_per_turn")) ed.putInt("ai_max_steps_per_turn", Math.max(1, Math.min(30, body.optInt("ai_max_steps_per_turn", AiAgentOrchestrator.DEFAULT_MAX_STEPS_PER_TURN))));
                 if (body.has("ai_max_tokens_per_turn")) {
                     int mt = body.optInt("ai_max_tokens_per_turn", AiAgentOrchestrator.DEFAULT_MAX_TOKENS_PER_TURN);
                     ed.putInt("ai_max_tokens_per_turn", mt <= 0 ? 0 : Math.max(2000, Math.min(500_000, mt)));
-                }
-                if (body.has("gemini_model")) ed.putString("gemini_model", body.optString("gemini_model", "gemini-2.5-flash"));
-                if (body.has("gemini_api_key") && !body.optString("gemini_api_key").isEmpty()) {
-                    String legacyKey = body.optString("gemini_api_key").trim();
-                    ed.putString("gemini_api_key", legacyKey);
-                    try {
-                        mAiEngine.saveAiConfig(ownerId, new JSONObject()
-                            .put("provider", "auto")
-                            .put("api_key", legacyKey)
-                            .put("model_id", body.optString("gemini_model", ""))
-                            .put("fetch_models", true));
-                    } catch (Exception ignored) {
-                    }
                 }
                 ed.apply();
                 applySavedSettings();
@@ -1117,8 +1070,7 @@ public final class ApkBuilderLocalServer {
             if ("POST".equals(method) && "/api/github/config".equals(path)) {
                 return mGitHub.saveConfig(ownerId, body);
             }
-            if (("DELETE".equals(method) && "/api/github/config".equals(path))
-                    || ("POST".equals(method) && "/api/github/disconnect".equals(path))) {
+            if ("POST".equals(method) && "/api/github/disconnect".equals(path)) {
                 return mGitHub.disconnect(ownerId);
             }
             if ("POST".equals(method) && "/api/github/test".equals(path)) {
@@ -1135,13 +1087,7 @@ public final class ApkBuilderLocalServer {
                     query.getOrDefault("branch", "")
                 );
             }
-            if ("GET".equals(method) && "/api/github/branches".equals(path)) {
-                return mGitHub.listBranches(
-                    ownerId,
-                    query.getOrDefault("owner", ""),
-                    query.getOrDefault("repo", "")
-                );
-            }
+
             if ("GET".equals(method) && "/api/github/commits".equals(path)) {
                 int perPage = 25;
                 try {
@@ -1215,9 +1161,6 @@ public final class ApkBuilderLocalServer {
             }
 
             // PRoot Linux Distro Manager & Embedded Termux:X11 Desktop APIs
-            if ("GET".equals(method) && "/api/proot/status".equals(path)) {
-                return mProot.getRuntimeStatus();
-            }
             if ("GET".equals(method) && "/api/proot/distros".equals(path)) {
                 return mProot.buildDistrosAndAppsPayload(query.getOrDefault("target_distro", ""));
             }
@@ -1268,12 +1211,7 @@ public final class ApkBuilderLocalServer {
             if ("POST".equals(method) && "/api/proot/restore".equals(path)) {
                 return mProot.startRestoreDistroAsync(body.optString("backup", ""));
             }
-            if ("POST".equals(method) && "/api/proot/exec".equals(path)) {
-                return mProot.startExecCommandAsync(
-                    body.optString("alias", ""),
-                    body.optString("command", "")
-                );
-            }
+
             if ("POST".equals(method) && "/api/proot/reset".equals(path)) {
                 return mProot.startResetDistroAsync(body.optString("alias", ""));
             }

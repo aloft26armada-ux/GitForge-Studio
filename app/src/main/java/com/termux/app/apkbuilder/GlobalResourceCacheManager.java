@@ -127,7 +127,6 @@ public final class GlobalResourceCacheManager {
     @NonNull public File getCacheRoot() { return mCacheRoot; }
     @NonNull public String getPlatform() { return mPlatform; }
     @NonNull public String getArchitecture() { return mArchitecture; }
-    public long getMaxCacheBytes() { return mMaxCacheBytes; }
     public void setMaxCacheBytes(long maxBytes) { this.mMaxCacheBytes = Math.max(256L * 1024L * 1024L, maxBytes); }
 
     public void ensureDirectoryStructure() {
@@ -724,13 +723,7 @@ public final class GlobalResourceCacheManager {
 
     @NonNull
     public static String computeFileSha256(@NonNull File file) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        byte[] buf = new byte[16384];
-        try (InputStream is = new BufferedInputStream(new FileInputStream(file))) {
-            int n;
-            while ((n = is.read(buf)) > 0) md.update(buf, 0, n);
-        }
-        return toHex(md.digest());
+        return ApkBuilderUtils.computeFileSha256(file);
     }
 
     public static int safeExtractZip(@NonNull File zipFile, @NonNull File destDir) throws IOException {
@@ -799,14 +792,7 @@ public final class GlobalResourceCacheManager {
     }
 
     public static void deleteRecursively(@NonNull File f) {
-        if (f.isDirectory()) {
-            File[] kids = f.listFiles();
-            if (kids != null) {
-                for (File c : kids) deleteRecursively(c);
-            }
-        }
-        //noinspection ResultOfMethodCallIgnored
-        f.delete();
+        ApkBuilderUtils.deleteRecursively(f);
     }
 
     private static void collectFiles(@NonNull File dir, @NonNull List<File> out, int depth) {
@@ -829,8 +815,6 @@ public final class GlobalResourceCacheManager {
 
     @NonNull
     private static String toHex(@NonNull byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        return sb.toString();
+        return ApkBuilderUtils.toHex(bytes);
     }
 }

@@ -2296,22 +2296,12 @@ public final class GitHubIntegrationManager {
 
     @NonNull
     private static JSONObject parseJsonObjectSafe(@Nullable String raw) {
-        if (raw == null || raw.trim().isEmpty()) return new JSONObject();
-        try {
-            return new JSONObject(raw);
-        } catch (Exception e) {
-            return new JSONObject();
-        }
+        return ApkBuilderUtils.parseJsonObjectSafe(raw);
     }
 
     @NonNull
     private static JSONArray parseJsonArraySafe(@Nullable String raw) {
-        if (raw == null || raw.trim().isEmpty()) return new JSONArray();
-        try {
-            return new JSONArray(raw);
-        } catch (Exception e) {
-            return new JSONArray();
-        }
+        return ApkBuilderUtils.parseJsonArraySafe(raw);
     }
 
     @NonNull
@@ -2357,13 +2347,7 @@ public final class GitHubIntegrationManager {
 
     @NonNull
     private static byte[] readFileBytes(@NonNull File file) throws IOException {
-        try (FileInputStream fis = new FileInputStream(file);
-             ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(file.length(), 1024 * 1024))) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
-            return baos.toByteArray();
-        }
+        return ApkBuilderUtils.readFileBytes(file);
     }
 
     public static final class DefaultGitHubHttpClient implements GitHubHttpClient {

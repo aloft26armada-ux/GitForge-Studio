@@ -337,9 +337,8 @@ async function loadSettings() {
   document.getElementById("setTurboHotAssets").value = String(r.turbo_asset_hot_repackage !== false);
   document.getElementById("setAiMaxSteps").value = r.ai_max_steps_per_turn || 12;
   document.getElementById("setAiMaxTokens").value = r.ai_max_tokens_per_turn !== undefined ? r.ai_max_tokens_per_turn : 60000;
-  document.getElementById("setGeminiModel").value = r.gemini_model || "gemini-2.5-flash";
   document.getElementById("setEnvInfo").textContent =
-    `Global Cache Dir: ${r.cache_root}\nProjects Root: ${r.projects_root}\nGemini API Key Configured: ${r.has_gemini_api_key ? "Yes" : "No"}`;
+    `Global Cache Dir: ${r.cache_root}\nProjects Root: ${r.projects_root}\nAI Provider Connected: ${r.ai_connected ? "Yes" : "No (configure in AI Assistant -> API Key & Models)"}`;
   const def = r.theme === "light" ? THEME_PRESETS.silver_light : THEME_PRESETS.silver_cyan;
   applyCustomThemeColors({
     theme: r.theme || "dark",

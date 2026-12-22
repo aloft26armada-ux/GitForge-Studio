@@ -244,7 +244,7 @@ public final class ApkSandboxRuntime {
     public static boolean clearSandboxData(@NonNull Context ctx, @NonNull String guestPackageName) {
         String safePkg = sanitizePackageForPath(guestPackageName);
         File dataDir = new File(ctx.getFilesDir(), "apkbuilder_sandbox_data/" + safePkg);
-        boolean ok = deleteRecursively(dataDir);
+        boolean ok = ApkBuilderUtils.deleteRecursively(dataDir);
         // Also clear guest-prefixed SharedPreferences XML files
         File prefsDir = new File(ctx.getApplicationInfo().dataDir, "shared_prefs");
         String prefix = "guest_" + safePkg + "_";
@@ -265,16 +265,6 @@ public final class ApkSandboxRuntime {
     // =========================================================================
     // APK STAGING, NATIVE LIB EXTRACTION & CHILD-FIRST DEX LOADER
     // =========================================================================
-
-    @NonNull
-    public static SandboxSession loadOrGetSession(@NonNull Context hostContext,
-                                                  @NonNull String projectId,
-                                                  @NonNull File apkFile,
-                                                  @Nullable String manifestLauncherHint) throws Exception {
-        SandboxSession session = prepareSessionOffUiThread(hostContext, projectId, apkFile, manifestLauncherHint);
-        ensureGuestApplicationInitialized(hostContext, session);
-        return session;
-    }
 
     /**
      * Heavy phase — MUST run on a background worker thread so switching projects / opening Live
@@ -315,7 +305,7 @@ public final class ApkSandboxRuntime {
                 File[] oldDirs = sandboxRoot.listFiles();
                 if (oldDirs != null) {
                     for (File od : oldDirs) {
-                        if (!od.getName().equals(fingerprint)) deleteRecursively(od);
+                        if (!od.getName().equals(fingerprint)) ApkBuilderUtils.deleteRecursively(od);
                     }
                 }
             }
@@ -330,7 +320,7 @@ public final class ApkSandboxRuntime {
                 //noinspection ResultOfMethodCallIgnored
                 stagedApk.delete();
             }
-            copyFile(apkFile, stagedApk);
+            ApkBuilderUtils.copyFile(apkFile, stagedApk);
             //noinspection ResultOfMethodCallIgnored
             stagedApk.setReadable(true, false);
             //noinspection ResultOfMethodCallIgnored
@@ -1664,31 +1654,10 @@ public final class ApkSandboxRuntime {
         return count;
     }
 
-    private static void copyFile(@NonNull File src, @NonNull File dst) throws IOException {
-        try (FileInputStream fis = new FileInputStream(src); FileOutputStream fos = new FileOutputStream(dst)) {
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
-        }
-    }
-
     @NonNull
     public static String sanitizePackageForPath(@Nullable String raw) {
         if (raw == null || raw.trim().isEmpty()) return "guest";
         return raw.replaceAll("[^A-Za-z0-9_.-]", "_");
-    }
-
-    private static boolean deleteRecursively(@Nullable File f) {
-        if (f == null || !f.exists()) return true;
-        if (f.isDirectory()) {
-            File[] kids = f.listFiles();
-            if (kids != null) {
-                for (File k : kids) deleteRecursively(k);
-            }
-        }
-        //noinspection ResultOfMethodCallIgnored
-        f.setWritable(true, false);
-        return f.delete();
     }
 
     // =========================================================================

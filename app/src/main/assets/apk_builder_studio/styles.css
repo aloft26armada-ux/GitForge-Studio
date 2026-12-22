@@ -267,13 +267,6 @@ body.on-build-view #bgBuildBanner { display: none !important; }
   min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; word-break: break-word;
 }
 
-.pipeline-header {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.pipeline-header > div {
-  min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; word-break: break-word;
-}
-.pipeline-header > .pill { flex-shrink: 0; }
 
 /* Buttons with Crisp Glowing Neon Borders */
 .btn {
@@ -785,7 +778,6 @@ body.on-build-view #bgBuildBanner { display: none !important; }
 .prep-body { margin-top: 8px; }
 .prep-card.collapsed .prep-body { display: none; }
 .history-body { margin-top: 6px; }
-.prep-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .prep-list { display: flex; flex-direction: column; gap: 0; }
 .prep-row {
@@ -1103,8 +1095,7 @@ html[data-theme="light"] .www-head strong { color: #be123c; }
 }
 
 /* Projects Sub-Tabs & GitHub Integration UI */
-.projects-subnav,
-.settings-subnav {
+.projects-subnav {
   display: flex; align-items: center; gap: 6px;
   overflow-x: auto; flex-wrap: nowrap;
   padding: 2px 0 10px; margin-bottom: 10px;
@@ -1112,8 +1103,7 @@ html[data-theme="light"] .www-head strong { color: #be123c; }
   box-shadow: 0 1px 10px -3px var(--line-glow);
   -webkit-overflow-scrolling: touch; scrollbar-width: none;
 }
-.projects-subnav::-webkit-scrollbar,
-.settings-subnav::-webkit-scrollbar { display: none; }
+.projects-subnav::-webkit-scrollbar { display: none; }
 .projects-subnav .settings-tab { flex-shrink: 0; white-space: nowrap; }
 .projects-panel > .card:first-child { padding-top: 2px; }
 .projects-panel > .card:last-child { border-bottom: none; box-shadow: none; padding-bottom: 4px; }
@@ -1312,26 +1302,7 @@ html[data-theme="light"] .www-head strong { color: #be123c; }
 }
 .ai-send-btn { flex-shrink: 0; min-height: 42px; padding: 8px 14px; }
 
-/* AI Coding & Surgical Diff Preview Cards */
-.ai-plan-list {
-  margin: 6px 0 0; padding-left: 18px;
-  display: flex; flex-direction: column; gap: 4px;
-  font-size: 12.5px; color: var(--text);
-}
-.ai-patch-card {
-  margin-top: 10px; padding: 10px 12px;
-  background: var(--surface-2);
-  border-left: 3px solid var(--neon);
-  border-bottom: 1px solid var(--line-soft);
-  display: flex; flex-direction: column; gap: 6px;
-}
-.ai-patch-card.invalid {
-  border-left-color: var(--red);
-}
-.ai-patch-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; flex-wrap: wrap;
-}
+/* AI Diff Previews */
 .ai-diff-pre {
   margin: 4px 0 0; padding: 8px 10px;
   background: rgba(10, 14, 22, 0.45);
@@ -1961,10 +1932,6 @@ body.theme-light .diff-del { background: rgba(220, 38, 38, 0.14); color: #991b1b
   background: rgba(0, 240, 255, 0.14);
   border-color: var(--neon);
   color: var(--accent);
-}
-.lp-node-inspected {
-  outline: 2px solid var(--neon) !important;
-  background: rgba(0, 240, 255, 0.14) !important;
 }
 
 /* Step 8 (fix84): APK Size Breakdown & 16 KB ELF Page-Alignment Analyzer */

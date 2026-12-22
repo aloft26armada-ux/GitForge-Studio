@@ -459,43 +459,6 @@ function updateBranchDropdowns(branches, activeBranch) {
   }
 }
 
-async function loadGithubRepoInfo(silent = false) {
-  const owner = (document.getElementById("ghRepoOwner").value || "").trim();
-  const repo = (document.getElementById("ghRepoName").value || "").trim();
-  const branch = (document.getElementById("ghBranch").value || "main").trim();
-  if (!owner || !repo) {
-    if (!silent) toast("Enter or select a repository first");
-    return;
-  }
-  const box = document.getElementById("ghRepoSummaryBox");
-  box.style.display = "flex";
-  box.innerHTML = `<div class="muted">Loading repository details for ${esc(owner)}/${esc(repo)}...</div>`;
-
-  const r = await api("GET", `/api/github/repo?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`);
-  if (!r.ok || !r.repository) {
-    box.innerHTML = `<div class="muted" style="color:var(--red)">${esc(r.error || "Could not load repository info")}</div>`;
-    if (!silent) toast(r.error || "Failed to load repository info");
-    return;
-  }
-  const repoObj = r.repository;
-  updateBranchDropdowns(r.branches || [], repoObj.active_branch || branch);
-  const lc = r.latest_commit;
-  box.innerHTML = `
-    <div class="card-head" style="margin-bottom:2px">
-      <div>
-        <strong>${esc(repoObj.full_name)}</strong>
-        <span class="pill ${repoObj.private ? "pill-amber" : "pill-blue"}" style="margin-left:6px">${repoObj.private ? "Private" : "Public"}</span>
-        <span class="pill pill-green" style="margin-left:4px">Default: ${esc(repoObj.default_branch)}</span>
-      </div>
-      <a class="btn btn-ghost btn-xs" href="${esc(repoObj.html_url)}" target="_blank" rel="noopener">Open Repo ↗</a>
-    </div>
-    ${repoObj.description ? `<div class="muted">${esc(repoObj.description)}</div>` : ""}
-    <div class="muted">
-      ${lc ? `Latest commit on <strong>${esc(repoObj.active_branch)}</strong>: <span class="mono">${esc(lc.short_sha)}</span> — ${esc(lc.subject)} (${esc(lc.author_name || lc.author_login || "Unknown")} · ${fmtTime(lc.date)}) <a href="${esc(lc.html_url)}" target="_blank" rel="noopener" style="color:var(--accent)">View ↗</a>`
-        : `No commits yet on branch <strong>${esc(repoObj.active_branch)}</strong>.`}
-    </div>`;
-}
-
 async function loadGithubCommits(silent = false) {
   const owner = (document.getElementById("ghRepoOwner").value || "").trim();
   const repo = (document.getElementById("ghRepoName").value || "").trim();
@@ -1010,18 +973,6 @@ async function commitAndPushToGithub() {
       }
     }
   }, 600);
-}
-
-function applyTheme(theme) {
-  const preset = theme === "light" ? THEME_PRESETS.silver_light : THEME_PRESETS.silver_cyan;
-  const cur = loadStoredThemeColors();
-  applyCustomThemeColors({
-    theme: preset.theme,
-    bg: preset.bg,
-    line: cur.line || preset.line,
-    border: cur.border || preset.border,
-    glow: cur.glow ?? preset.glow
-  }, false);
 }
 
 function statusPillClass(st) {

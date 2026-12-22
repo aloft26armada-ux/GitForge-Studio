@@ -404,6 +404,6 @@ public final class CrashRecoveryAnalyzer {
 
     @NonNull
     private static String truncate(@NonNull String s, int max) {
-        return s.length() <= max ? s : (s.substring(0, max) + "…");
+        return ApkBuilderUtils.truncate(s, max);
     }
 }

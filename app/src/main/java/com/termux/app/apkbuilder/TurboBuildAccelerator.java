@@ -1,7 +1,5 @@
 package com.termux.app.apkbuilder;
 
-import android.os.Build;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -46,7 +44,7 @@ import java.util.zip.ZipOutputStream;
  *  2. Parallel task execution (--parallel, capped --max-workers), Build Cache (--build-cache),
  *     File System Watching (-Dorg.gradle.vfs.watch=true), and Configuration Cache with automatic
  *     safe retry fallback for incompatible third-party plugins.
- *  3. Target-device ABI & API injection on Debug builds only (never Release builds).
+ *  3. Standard installable Debug APK builds (-Pandroid.injected.testOnly=false).
  *  4. 1-2 second Asset-Only Hot-Repackage fast-path: skips Gradle completely on Debug APK builds
  *     when only `assets/**` changed, preserving STORED entry alignment, running zipalign + apksigner,
  *     and seamlessly falling back to Turbo Gradle if any non-asset file changed or signing fails.
@@ -64,23 +62,21 @@ public final class TurboBuildAccelerator {
         public final boolean warmDaemon;
         public final boolean parallelExecution;
         public final boolean configurationCache;
-        public final boolean debugDeviceFilter;
         public final boolean assetHotRepackage;
         public final int maxWorkers;
 
         public TurboConfig(boolean warmDaemon, boolean parallelExecution, boolean configurationCache,
-                           boolean debugDeviceFilter, boolean assetHotRepackage, int maxWorkers) {
+                           boolean assetHotRepackage, int maxWorkers) {
             this.warmDaemon = warmDaemon;
             this.parallelExecution = parallelExecution;
             this.configurationCache = configurationCache;
-            this.debugDeviceFilter = debugDeviceFilter;
             this.assetHotRepackage = assetHotRepackage;
             this.maxWorkers = Math.max(1, Math.min(8, maxWorkers));
         }
 
         @NonNull
         public static TurboConfig defaults() {
-            return new TurboConfig(true, true, true, true, true, resolveOptimalWorkers());
+            return new TurboConfig(true, true, true, true, resolveOptimalWorkers());
         }
 
         @NonNull
@@ -90,7 +86,6 @@ public final class TurboBuildAccelerator {
                 o.put("warm_daemon", warmDaemon);
                 o.put("parallel", parallelExecution);
                 o.put("configuration_cache", configurationCache);
-                o.put("debug_device_filter", debugDeviceFilter);
                 o.put("asset_hot_repackage", assetHotRepackage);
                 o.put("max_workers", maxWorkers);
             } catch (Exception ignored) {
@@ -105,7 +100,6 @@ public final class TurboBuildAccelerator {
                 obj.optBoolean("warm_daemon", true),
                 obj.optBoolean("parallel", true),
                 obj.optBoolean("configuration_cache", true),
-                obj.optBoolean("debug_device_filter", true),
                 obj.optBoolean("asset_hot_repackage", true),
                 obj.optInt("max_workers", resolveOptimalWorkers())
             );
@@ -140,33 +134,8 @@ public final class TurboBuildAccelerator {
         return Math.max(2, Math.min(4, cpus));
     }
 
-    @NonNull
-    public static String detectPrimaryDeviceAbi() {
-        try {
-            if (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0] != null) {
-                String abi = Build.SUPPORTED_ABIS[0].trim();
-                if (!abi.isEmpty()) return abi;
-            }
-        } catch (Throwable ignored) {
-        }
-        String arch = System.getProperty("os.arch", "aarch64");
-        if (arch != null && (arch.contains("aarch64") || arch.contains("arm64"))) return "arm64-v8a";
-        if (arch != null && arch.contains("x86_64")) return "x86_64";
-        return "arm64-v8a";
-    }
-
-    public static int detectTargetDebugDeviceApi() {
-        try {
-            int sdk = Build.VERSION.SDK_INT;
-            if (sdk >= 24) return Math.min(35, sdk);
-        } catch (Throwable ignored) {
-        }
-        return 28;
-    }
-
     /**
      * Assembles Turbo Incremental Gradle arguments suitable for all Android build types.
-     * Target-device ABI/API injection is strictly restricted to Debug builds.
      */
     @NonNull
     public static List<String> buildTurboGradleArgs(@NonNull List<String> executablePrefix,
@@ -175,9 +144,7 @@ public final class TurboBuildAccelerator {
                                                     @NonNull String outputFormat,
                                                     boolean useOffline,
                                                     @Nullable String termuxAapt2Path,
-                                                    @NonNull TurboConfig cfg,
-                                                    @Nullable String deviceAbi,
-                                                    int deviceApi) {
+                                                    @NonNull TurboConfig cfg) {
         List<String> args = new ArrayList<>(executablePrefix);
         args.add(task);
 
@@ -773,12 +740,12 @@ public final class TurboBuildAccelerator {
     public static boolean alignAndSignDebugApk(@NonNull File unsignedApk, @NonNull File signedOutApk,
                                                @NonNull File projectDir,
                                                @NonNull ApkBuildOrchestrator.LogSink logSink) throws Exception {
-        String apksigner = resolveTool("apksigner");
+        String apksigner = ApkBuilderUtils.resolveBuildToolBinary("apksigner");
         if (apksigner == null) {
             logSink.log("SIGN", "apksigner not found in Termux or SDK build-tools.");
             return false;
         }
-        String zipalign = resolveTool("zipalign");
+        String zipalign = ApkBuilderUtils.resolveBuildToolBinary("zipalign");
         if (zipalign == null) {
             logSink.log("SIGN", "zipalign not found — skipping unaligned hot-sign (Android 11+ requires 4-byte aligned resources.arsc).");
             return false;
@@ -805,7 +772,7 @@ public final class TurboBuildAccelerator {
                     //noinspection ResultOfMethodCallIgnored
                     parent.mkdirs();
                 }
-                String keytool = resolveTool("keytool");
+                String keytool = ApkBuilderUtils.resolveBuildToolBinary("keytool");
                 if (keytool == null) return false;
                 ProcessBuilder kpb = new ProcessBuilder(
                     keytool, "-genkeypair", "-v", "-storetype", "PKCS12",
@@ -892,40 +859,12 @@ public final class TurboBuildAccelerator {
         }
     }
 
-    @Nullable
-    private static String resolveTool(@NonNull String toolName) {
-        String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
-        String javaHome = System.getProperty("java.home", "");
-        File[] candidates = new File[]{
-            new File(prefix, "bin/" + toolName),
-            new File(prefix, "lib/jvm/java-21-openjdk/bin/" + toolName),
-            new File(prefix, "lib/jvm/java-17-openjdk/bin/" + toolName),
-            new File(javaHome, "bin/" + toolName)
-        };
-        for (File f : candidates) {
-            if (f.isFile() && f.canExecute()) return f.getAbsolutePath();
-        }
-        // Check cached Android SDK build-tools
-        File btRoot = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, "build-cache/android-sdk/build-tools");
-        File[] btVers = btRoot.isDirectory() ? btRoot.listFiles() : null;
-        if (btVers != null) {
-            Arrays.sort(btVers, (a, b) -> b.getName().compareTo(a.getName()));
-            for (File v : btVers) {
-                File cand = new File(v, toolName);
-                if (cand.isFile() && cand.canExecute()) return cand.getAbsolutePath();
-            }
-        }
-        return null;
-    }
-
     private static long elapsed(long startMs) {
         return Math.max(1L, System.currentTimeMillis() - startMs);
     }
 
     @NonNull
     private static String toHex(@NonNull byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        return sb.toString();
+        return ApkBuilderUtils.toHex(bytes);
     }
 }

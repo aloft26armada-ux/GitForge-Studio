@@ -987,13 +987,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       turbo_config_cache: document.getElementById("setTurboWarmDaemon").value === "true",
       turbo_asset_hot_repackage: document.getElementById("setTurboHotAssets").value === "true",
       ai_max_steps_per_turn: Number(document.getElementById("setAiMaxSteps").value || 12),
-      ai_max_tokens_per_turn: Number(document.getElementById("setAiMaxTokens").value || 60000),
-      gemini_model: document.getElementById("setGeminiModel").value,
-      gemini_api_key: document.getElementById("setGeminiKey").value
+      ai_max_tokens_per_turn: Number(document.getElementById("setAiMaxTokens").value || 60000)
     });
     if (r.ok) {
       applyCustomThemeColors(colors, false);
-      document.getElementById("setGeminiKey").value = "";
       toast("Settings & theme colors saved");
       loadSettings();
     }

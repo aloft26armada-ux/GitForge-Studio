@@ -139,11 +139,6 @@ public final class ProotDesktopAppCatalog {
     private ProotDesktopAppCatalog() {
     }
 
-    @NonNull
-    public static List<DesktopAppSpec> getAllSpecs() {
-        return CATALOG;
-    }
-
     @Nullable
     public static DesktopAppSpec findById(@Nullable String id) {
         if (id == null) return null;

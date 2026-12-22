@@ -141,7 +141,6 @@ async function saveQuickTurboToggles() {
     turbo_warm_daemon: warmDaemon,
     turbo_parallel: true,
     turbo_config_cache: warmDaemon,
-    turbo_debug_device_filter: true,
     turbo_asset_hot_repackage: hotAssets
   });
   if (r && r.ok) {

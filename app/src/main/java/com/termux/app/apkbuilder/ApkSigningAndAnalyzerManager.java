@@ -113,11 +113,6 @@ public final class ApkSigningAndAnalyzerManager {
     }
 
     @NonNull
-    public File getPrivateKeysRoot() {
-        return mPrivateKeysRoot;
-    }
-
-    @NonNull
     public File getArtifactsRoot() {
         return mArtifactsRoot;
     }
@@ -1025,27 +1020,8 @@ public final class ApkSigningAndAnalyzerManager {
 
     @NonNull
     private static String findToolBinary(@NonNull String toolName) {
-        String javaHome = System.getProperty("java.home", "");
-        File[] candidates = new File[] {
-            new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/" + toolName),
-            new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "lib/jvm/java-21-openjdk/bin/" + toolName),
-            new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "lib/jvm/java-17-openjdk/bin/" + toolName),
-            new File(javaHome, "bin/" + toolName)
-        };
-        for (File f : candidates) {
-            if (f.isFile() && f.canExecute()) return f.getAbsolutePath();
-        }
-        // Also search cached Android SDK build-tools (newest version first)
-        File btRoot = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, "build-cache/android-sdk/build-tools");
-        File[] btVers = btRoot.isDirectory() ? btRoot.listFiles() : null;
-        if (btVers != null) {
-            Arrays.sort(btVers, (a, b) -> b.getName().compareTo(a.getName()));
-            for (File v : btVers) {
-                File cand = new File(v, toolName);
-                if (cand.isFile() && cand.canExecute()) return cand.getAbsolutePath();
-            }
-        }
-        return toolName;
+        String resolved = ApkBuilderUtils.resolveBuildToolBinary(toolName);
+        return resolved != null ? resolved : toolName;
     }
 
     @NonNull
@@ -1060,11 +1036,7 @@ public final class ApkSigningAndAnalyzerManager {
 
     @NonNull
     private static String redactSecrets(@NonNull String text, String... secrets) {
-        String out = text;
-        for (String s : secrets) {
-            if (s != null && !s.isEmpty()) out = out.replace(s, "***REDACTED***");
-        }
-        return out;
+        return ApkBuilderUtils.redactSecrets(text, secrets);
     }
 
     @NonNull private static String sanitize(@NonNull String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }

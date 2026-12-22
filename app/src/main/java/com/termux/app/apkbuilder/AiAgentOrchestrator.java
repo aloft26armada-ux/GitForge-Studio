@@ -176,16 +176,8 @@ public final class AiAgentOrchestrator {
         this.mDefaultMaxStepsPerTurn = Math.max(1, Math.min(30, maxSteps));
     }
 
-    public int getDefaultMaxStepsPerTurn() {
-        return mDefaultMaxStepsPerTurn;
-    }
-
     public void setDefaultMaxTokensPerTurn(int maxTokens) {
         this.mDefaultMaxTokensPerTurn = maxTokens <= 0 ? 0 : Math.max(2000, Math.min(500_000, maxTokens));
-    }
-
-    public int getDefaultMaxTokensPerTurn() {
-        return mDefaultMaxTokensPerTurn;
     }
 
     public AiAgentOrchestrator(@Nullable Context context,
@@ -1900,8 +1892,7 @@ public final class AiAgentOrchestrator {
 
     @NonNull
     private static String truncate(@NonNull String s, int maxChars) {
-        if (s.length() <= maxChars) return s;
-        return s.substring(0, maxChars) + "\n... (truncated, " + s.length() + " chars total)";
+        return ApkBuilderUtils.truncate(s, maxChars);
     }
 
     @NonNull

@@ -17,7 +17,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,7 +28,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -39,8 +37,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -129,22 +125,6 @@ public final class AiAppAssistantEngine {
         PROVIDERS.put(id, new ProviderSpec(id, name, baseUrl, protocol, rec));
     }
 
-    private static final class PatchRollbackBatch {
-        final String batchId;
-        final String ownerId;
-        final String projectId;
-        final long createdAt;
-        // path -> original bytes (null means file was newly created and should be deleted on rollback)
-        final LinkedHashMap<String, byte[]> snapshots = new LinkedHashMap<>();
-
-        PatchRollbackBatch(String batchId, String ownerId, String projectId) {
-            this.batchId = batchId;
-            this.ownerId = ownerId;
-            this.projectId = projectId;
-            this.createdAt = System.currentTimeMillis();
-        }
-    }
-
     @Nullable
     private final Context mContext;
     @Nullable
@@ -154,7 +134,6 @@ public final class AiAppAssistantEngine {
     @Nullable
     private final File mPrivateKeyDir;
     private final AiHttpClient mHttp;
-    private final ConcurrentHashMap<String, PatchRollbackBatch> mPatchBatches = new ConcurrentHashMap<>();
 
     public AiAppAssistantEngine(@NonNull ProjectManagerAndScaffolder projectManager,
                                 @NonNull GlobalResourceCacheManager cacheManager) {
@@ -728,459 +707,7 @@ public final class AiAppAssistantEngine {
         return rec != null ? rec : "";
     }
 
-    // =========================================================================
-    // 2. BUILD-AWARE CODING, DEBUGGING & SURGICAL PATCH AGENT
-    // =========================================================================
-
-    @NonNull
-    public JSONObject runCodingAgent(@NonNull String ownerId, @NonNull JSONObject body) throws Exception {
-        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        String projectId = body.optString("project_id", "").trim();
-        String mode = body.optString("mode", "code").trim().toLowerCase(Locale.US);
-        String userPrompt = body.optString("prompt", "").trim();
-        String buildLog = body.optString("build_log", "").trim();
-        JSONArray selectedFiles = body.optJSONArray("selected_files");
-
-        if (userPrompt.isEmpty() && buildLog.isEmpty()) {
-            throw new IllegalArgumentException("Provide a coding task prompt or a build error log.");
-        }
-
-        JSONObject project = (!projectId.isEmpty() && mDb != null) ? mDb.getProject(projectId, cleanOwner) : null;
-        File projectDir = project != null ? new File(project.optString("source_location", "")) : null;
-        if (projectDir != null && !projectDir.isDirectory()) projectDir = null;
-
-        // 1. Deterministic build error diagnostics
-        JSONObject localDiag = !buildLog.isEmpty() ? diagnoseBuildLog(buildLog) : null;
-
-        // 2. Inspect actual project context (file tree + build files + error-referenced lines + symbol search)
-        LinkedHashMap<String, String> inspectedSnippets = new LinkedHashMap<>();
-        JSONArray inspectedPaths = new JSONArray();
-        String projectSummary = "";
-        if (project != null && projectDir != null) {
-            projectSummary = collectProjectContext(project, projectDir, userPrompt, buildLog, selectedFiles, inspectedSnippets);
-            for (String p : inspectedSnippets.keySet()) inspectedPaths.put(p);
-        }
-
-        // 3. Resolve configured AI provider + encrypted key + model
-        JSONObject rawCfg = loadRawAiConfigWithLegacyFallback(cleanOwner);
-        String apiKey = loadDecryptedApiKey(cleanOwner);
-        if (apiKey.isEmpty()) {
-            // Return helpful offline diagnostics & inspected file context without failing silently
-            JSONObject out = new JSONObject();
-            out.put("ok", true);
-            out.put("needs_api_key", true);
-            out.put("mode", mode);
-            out.put("inspected_files", inspectedPaths);
-            out.put("diagnostics", localDiag != null ? localDiag.optJSONArray("diagnostics") : new JSONArray());
-            out.put("analysis", "No AI API key configured yet. Open AI Assistant -> API Key & Model Config, paste your API key (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, etc.), and click Save & Fetch Models to enable automated surgical code patches.");
-            out.put("plan", new JSONArray()
-                .put("Paste an API key in API Key & Model Config (provider & models auto-detect).")
-                .put("Re-run Analyze & Propose Patch to generate verified diffs."));
-            out.put("patches", new JSONArray());
-            out.put("verify_task", ":app:compileDebugJavaWithJavac");
-            return out;
-        }
-
-        String providerId = rawCfg != null && !rawCfg.optString("provider", "").isEmpty()
-            ? rawCfg.optString("provider") : detectProviderFromApiKey(apiKey, "");
-        ProviderSpec spec = getProviderSpec(providerId);
-        String baseUrl = rawCfg != null && !rawCfg.optString("base_url", "").isEmpty()
-            ? rawCfg.optString("base_url") : spec.defaultBaseUrl;
-        String modelId = body.optString("model_id", "").trim();
-        if (modelId.isEmpty()) {
-            modelId = rawCfg != null && !rawCfg.optString("model_id", "").isEmpty()
-                ? rawCfg.optString("model_id") : spec.recommendedModel;
-        }
-
-        String systemPrompt = buildStrictCodingAgentSystemPrompt(mode);
-        String userMessage = buildCodingAgentUserMessage(mode, userPrompt, buildLog, projectSummary, inspectedSnippets);
-
-        String rawLlmText = callProviderLlm(spec, baseUrl, apiKey, modelId, systemPrompt, userMessage);
-        JSONObject parsed = extractStructuredAgentJson(rawLlmText);
-
-        String analysis = parsed.optString("analysis", rawLlmText.trim());
-        JSONArray plan = parsed.optJSONArray("plan");
-        if (plan == null) plan = new JSONArray();
-        String verifyTask = parsed.optString("verify_task", ":app:assembleDebug");
-        JSONArray rawPatches = parsed.optJSONArray("patches");
-        if (rawPatches == null) rawPatches = new JSONArray();
-
-        // 4. Deterministically validate every proposed patch against actual files & generate unified diffs
-        JSONArray validatedPatches = validateAndPreviewPatches(projectDir, rawPatches);
-
-        JSONObject out = new JSONObject();
-        out.put("ok", true);
-        out.put("needs_api_key", false);
-        out.put("provider", spec.id);
-        out.put("provider_name", spec.displayName);
-        out.put("model_id", modelId);
-        out.put("mode", mode);
-        out.put("project_id", projectId);
-        out.put("inspected_files", inspectedPaths);
-        out.put("analysis", analysis);
-        out.put("plan", plan);
-        out.put("verify_task", verifyTask);
-        out.put("patches", validatedPatches);
-        if (localDiag != null) {
-            out.put("diagnostics", localDiag.optJSONArray("diagnostics"));
-        }
-        return out;
-    }
-
-    @NonNull
-    public JSONObject applyPatches(@NonNull String ownerId, @NonNull String projectId,
-                                   @NonNull JSONArray patches) throws Exception {
-        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        if (mDb == null) throw new IllegalStateException("Database unavailable");
-        JSONObject project = mDb.getProject(projectId, cleanOwner);
-        if (project == null) throw new IllegalArgumentException("Project not found: " + projectId);
-        File projectDir = new File(project.optString("source_location", ""));
-        if (!projectDir.isDirectory()) throw new IOException("Project folder missing: " + projectDir.getAbsolutePath());
-        if (patches.length() == 0) throw new IllegalArgumentException("No patches provided to apply.");
-
-        // Phase 1: Validate all patches in-memory before writing anything (atomic!)
-        LinkedHashMap<String, String> plannedWrites = new LinkedHashMap<>();
-        LinkedHashMap<String, byte[]> originals = new LinkedHashMap<>();
-
-        for (int i = 0; i < patches.length(); i++) {
-            JSONObject p = patches.optJSONObject(i);
-            if (p == null) continue;
-            String relPath = p.optString("path", "").replace('\\', '/').replaceAll("^/+", "");
-            String action = p.optString("action", "edit").toLowerCase(Locale.US);
-            String search = p.optString("search", "");
-            String replace = p.optString("replace", "");
-            if (relPath.isEmpty()) throw new IllegalArgumentException("Patch #" + (i + 1) + " is missing a file path.");
-
-            File target = mProjectManager.resolveSafeProjectFile(projectDir, relPath);
-            if (!originals.containsKey(relPath)) {
-                originals.put(relPath, target.isFile() ? readFileBytes(target) : null);
-            }
-
-            String currentContent;
-            if (plannedWrites.containsKey(relPath)) {
-                currentContent = plannedWrites.get(relPath);
-            } else {
-                currentContent = target.isFile() ? new String(originals.get(relPath), StandardCharsets.UTF_8) : "";
-            }
-
-            if ("create".equals(action) || (!target.isFile() && search.isEmpty())) {
-                plannedWrites.put(relPath, replace);
-            } else {
-                if (search.isEmpty()) {
-                    throw new IllegalArgumentException("Patch for " + relPath + " has an empty search block.");
-                }
-                int count = countOccurrences(currentContent, search);
-                if (count == 0) {
-                    throw new IllegalArgumentException("Search block not found in " + relPath + " — file may have changed.");
-                }
-                if (count > 1) {
-                    throw new IllegalArgumentException("Search block matched " + count + " locations in " + relPath + " (ambiguous).");
-                }
-                plannedWrites.put(relPath, replaceFirstLiteral(currentContent, search, replace));
-            }
-        }
-
-        // Phase 2: Save rollback snapshot & write files
-        String batchId = "patch_" + UUID.randomUUID().toString().substring(0, 10);
-        PatchRollbackBatch batch = new PatchRollbackBatch(batchId, cleanOwner, projectId);
-        batch.snapshots.putAll(originals);
-        mPatchBatches.put(batchId, batch);
-
-        JSONArray appliedFiles = new JSONArray();
-        for (Map.Entry<String, String> entry : plannedWrites.entrySet()) {
-            File target = mProjectManager.resolveSafeProjectFile(projectDir, entry.getKey());
-            ProjectManagerAndScaffolder.writeText(target, entry.getValue());
-            appliedFiles.put(entry.getKey());
-        }
-
-        return new JSONObject()
-            .put("ok", true)
-            .put("patch_batch_id", batchId)
-            .put("applied_count", appliedFiles.length())
-            .put("applied_files", appliedFiles);
-    }
-
-    @NonNull
-    public JSONObject rollbackPatches(@NonNull String ownerId, @NonNull String patchBatchId) throws Exception {
-        String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        PatchRollbackBatch batch = mPatchBatches.get(patchBatchId);
-        if (batch == null || !cleanOwner.equals(batch.ownerId)) {
-            throw new IllegalArgumentException("Patch rollback snapshot not found: " + patchBatchId);
-        }
-        if (mDb == null) throw new IllegalStateException("Database unavailable");
-        JSONObject project = mDb.getProject(batch.projectId, cleanOwner);
-        if (project == null) throw new IllegalArgumentException("Project not found: " + batch.projectId);
-        File projectDir = new File(project.optString("source_location", ""));
-
-        JSONArray restoredFiles = new JSONArray();
-        for (Map.Entry<String, byte[]> entry : batch.snapshots.entrySet()) {
-            File target = mProjectManager.resolveSafeProjectFile(projectDir, entry.getKey());
-            byte[] orig = entry.getValue();
-            if (orig == null) {
-                if (target.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    target.delete();
-                }
-            } else {
-                File parent = target.getParentFile();
-                if (parent != null && !parent.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    parent.mkdirs();
-                }
-                try (FileOutputStream fos = new FileOutputStream(target)) {
-                    fos.write(orig);
-                    fos.flush();
-                }
-            }
-            restoredFiles.put(entry.getKey());
-        }
-        mPatchBatches.remove(patchBatchId);
-
-        return new JSONObject()
-            .put("ok", true)
-            .put("rolled_back_count", restoredFiles.length())
-            .put("restored_files", restoredFiles);
-    }
-
-    @NonNull
-    private String collectProjectContext(@NonNull JSONObject project, @NonNull File projectDir,
-                                         @NonNull String prompt, @NonNull String buildLog,
-                                         @Nullable JSONArray selectedFiles,
-                                         @NonNull LinkedHashMap<String, String> outSnippets) {
-        StringBuilder summary = new StringBuilder();
-        summary.append("Project: ").append(project.optString("name"))
-            .append(" (package: ").append(project.optString("package_name"))
-            .append(", language: ").append(project.optString("language"))
-            .append(", framework: ").append(project.optString("framework")).append(")\n");
-
-        List<JSONObject> files = mProjectManager.listProjectFiles(projectDir);
-        List<String> filePaths = new ArrayList<>();
-        for (JSONObject f : files) {
-            if ("file".equals(f.optString("type"))) {
-                filePaths.add(f.optString("path"));
-            }
-        }
-        summary.append("Total project files: ").append(filePaths.size()).append("\nSample files:\n");
-        for (int i = 0; i < Math.min(80, filePaths.size()); i++) {
-            summary.append(" - ").append(filePaths.get(i)).append("\n");
-        }
-
-        // Priority 1: Files explicitly selected by the user
-        if (selectedFiles != null) {
-            for (int i = 0; i < selectedFiles.length() && outSnippets.size() < 8; i++) {
-                String p = selectedFiles.optString(i, "").trim();
-                if (!p.isEmpty()) addSnippet(projectDir, p, 0, outSnippets);
-            }
-        }
-
-        // Priority 2: Files & line numbers extracted directly from the build error log
-        if (!buildLog.isEmpty()) {
-            String rootNorm = projectDir.getAbsolutePath().replace('\\', '/');
-            if (!rootNorm.endsWith("/")) rootNorm += "/";
-            Matcher m = PAT_REL_FILE_REF.matcher(buildLog);
-            while (m.find() && outSnippets.size() < 8) {
-                String rawRef = m.group(1).replace('\\', '/');
-                int errLine = 0;
-                try { errLine = Integer.parseInt(m.group(2)); } catch (NumberFormatException ignored) {}
-                String rel = rawRef;
-                if (rawRef.startsWith(rootNorm)) {
-                    rel = rawRef.substring(rootNorm.length());
-                } else if (rawRef.startsWith("/")) {
-                    // Try suffix match against project files
-                    for (String fp : filePaths) {
-                        if (rawRef.endsWith("/" + fp) || rawRef.endsWith(fp)) {
-                            rel = fp;
-                            break;
-                        }
-                    }
-                }
-                addSnippet(projectDir, rel, errLine, outSnippets);
-            }
-        }
-
-        // Priority 3: Core Android build & manifest files
-        for (String core : new String[]{"app/build.gradle", "app/build.gradle.kts", "build.gradle", "app/src/main/AndroidManifest.xml"}) {
-            if (outSnippets.size() >= 10) break;
-            if (new File(projectDir, core).isFile()) {
-                addSnippet(projectDir, core, 0, outSnippets);
-            }
-        }
-
-        // Priority 4: Symbol search based on camelCase/dotted tokens in the user's prompt
-        if (!prompt.isEmpty() && outSnippets.size() < 10) {
-            Matcher tok = Pattern.compile("\\b([A-Za-z][A-Za-z0-9_]{3,}(?:\\.[A-Za-z0-9_]+)*)\\b").matcher(prompt);
-            Set<String> tried = new LinkedHashSet<>();
-            while (tok.find() && outSnippets.size() < 10 && tried.size() < 4) {
-                String kw = tok.group(1);
-                String low = kw.toLowerCase(Locale.US);
-                if (Arrays.asList("build", "error", "gradle", "android", "please", "change", "update", "make", "code", "file", "project", "button", "screen").contains(low)) {
-                    continue;
-                }
-                if (!tried.add(kw)) continue;
-                try {
-                    JSONArray hits = mProjectManager.searchInProject(projectDir, kw, null);
-                    for (int h = 0; h < Math.min(2, hits.length()) && outSnippets.size() < 10; h++) {
-                        JSONObject hit = hits.optJSONObject(h);
-                        if (hit != null) {
-                            addSnippet(projectDir, hit.optString("path", ""), hit.optInt("line", 0), outSnippets);
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return summary.toString();
-    }
-
-    private void addSnippet(@NonNull File projectDir, @NonNull String relPath, int focusLine,
-                            @NonNull LinkedHashMap<String, String> outSnippets) {
-        String clean = relPath.replace('\\', '/').replaceAll("^/+", "");
-        if (clean.isEmpty() || outSnippets.containsKey(clean)) return;
-        try {
-            File f = mProjectManager.resolveSafeProjectFile(projectDir, clean);
-            if (!f.isFile() || f.length() > 256 * 1024) return;
-            String content = BuildRequirementDetector.readFileQuietly(f);
-            String[] lines = content.split("\\r?\\n", -1);
-            int start = 1;
-            int end = lines.length;
-            if (focusLine > 0 && lines.length > 140) {
-                start = Math.max(1, focusLine - 50);
-                end = Math.min(lines.length, focusLine + 50);
-            } else if (lines.length > 180) {
-                end = 180;
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = start; i <= end; i++) {
-                sb.append(i).append(": ").append(lines[i - 1]).append('\n');
-            }
-            if (end < lines.length) {
-                sb.append("... (truncated; total ").append(lines.length).append(" lines)\n");
-            }
-            outSnippets.put(clean, sb.toString());
-        } catch (Exception ignored) {
-        }
-    }
-
-    @NonNull
-    private static String buildStrictCodingAgentSystemPrompt(@NonNull String mode) {
-        return "You are the Build-Aware Android Coding & Debugging Agent inside GitForge Studio.\n"
-            + "MANDATORY BEHAVIORS FOR PRECISE CODING & FIXING:\n"
-            + "1. Inspect provided project files carefully. NEVER invent APIs, package names, or symbols not grounded in Android SDK / provided code.\n"
-            + "2. Diagnose root causes (do not silence exceptions, delete tests, or apply symptom band-aids).\n"
-            + "3. Emit minimal, SURGICAL search-and-replace patches instead of full-file rewrites.\n"
-            + "4. Every 'search' block for action='edit' MUST be copied VERBATIM (exact whitespace & indentation, WITHOUT line numbers) and be unique within the file.\n"
-            + "5. Respect Android AAPT2 rules (e.g. format='reference' theme attributes require @color/... resources, never raw #HEX strings) and Java/Kotlin visibility rules.\n"
-            + "6. NEVER touch keystores, .signing/, or secret files.\n"
-            + "7. Respond ONLY with a single valid JSON object (no markdown prose outside JSON) matching this schema:\n"
-            + "{\n"
-            + "  \"analysis\": \"Concise root-cause analysis or architectural explanation\",\n"
-            + "  \"plan\": [\"Step 1\", \"Step 2\"],\n"
-            + "  \"verify_task\": \":app:compileDebugJavaWithJavac\",\n"
-            + "  \"patches\": [\n"
-            + "    {\n"
-            + "      \"action\": \"edit\",\n"
-            + "      \"path\": \"relative/path/to/File.java\",\n"
-            + "      \"reason\": \"Why this exact change is needed\",\n"
-            + "      \"search\": \"exact verbatim lines to replace\",\n"
-            + "      \"replace\": \"exact replacement lines\"\n"
-            + "    }\n"
-            + "  ]\n"
-            + "}\n"
-            + "Mode: " + mode + ". If mode is 'review', keep patches empty unless proposing concrete bug fixes.";
-    }
-
-    @NonNull
-    private static String buildCodingAgentUserMessage(@NonNull String mode, @NonNull String prompt,
-                                                      @NonNull String buildLog, @NonNull String projectSummary,
-                                                      @NonNull LinkedHashMap<String, String> snippets) {
-        StringBuilder sb = new StringBuilder();
-        if (!projectSummary.isEmpty()) {
-            sb.append("=== ACTIVE ANDROID PROJECT ===\n").append(projectSummary).append("\n");
-        }
-        if (!prompt.isEmpty()) {
-            sb.append("=== USER REQUEST (").append(mode.toUpperCase(Locale.US)).append(") ===\n")
-              .append(prompt).append("\n\n");
-        }
-        if (!buildLog.isEmpty()) {
-            String trimmedLog = buildLog.length() > 10_000
-                ? buildLog.substring(buildLog.length() - 10_000) : buildLog;
-            sb.append("=== BUILD / COMPILER OUTPUT ===\n").append(trimmedLog).append("\n\n");
-        }
-        if (!snippets.isEmpty()) {
-            sb.append("=== INSPECTED PROJECT FILES (line numbers are for reference only; omit line numbers in search/replace) ===\n");
-            for (Map.Entry<String, String> e : snippets.entrySet()) {
-                sb.append("--- FILE: ").append(e.getKey()).append(" ---\n")
-                  .append(e.getValue()).append("\n");
-            }
-        }
-        return sb.toString();
-    }
-
-    @NonNull
-    private JSONArray validateAndPreviewPatches(@Nullable File projectDir, @NonNull JSONArray rawPatches) {
-        JSONArray out = new JSONArray();
-        for (int i = 0; i < rawPatches.length(); i++) {
-            JSONObject p = rawPatches.optJSONObject(i);
-            if (p == null) continue;
-            String relPath = p.optString("path", "").replace('\\', '/').replaceAll("^/+", "");
-            String action = p.optString("action", "edit").trim().toLowerCase(Locale.US);
-            String reason = p.optString("reason", "").trim();
-            String search = p.optString("search", "");
-            String replace = p.optString("replace", "");
-            if (relPath.isEmpty()) continue;
-
-            String status = "VALID";
-            String statusNote = "Exact match verified";
-            if (projectDir != null) {
-                try {
-                    File target = mProjectManager.resolveSafeProjectFile(projectDir, relPath);
-                    if ("create".equals(action) || (!target.isFile() && search.isEmpty())) {
-                        action = "create";
-                        status = target.isFile() ? "OVERWRITE" : "NEW_FILE";
-                        statusNote = target.isFile() ? "Will overwrite existing file" : "Will create new file";
-                    } else if (!target.isFile()) {
-                        status = "NOT_FOUND";
-                        statusNote = "Target file does not exist in project";
-                    } else {
-                        String content = BuildRequirementDetector.readFileQuietly(target);
-                        int cnt = search.isEmpty() ? 0 : countOccurrences(content, search);
-                        if (cnt == 1) {
-                            status = "VALID";
-                            statusNote = "Exact unique match verified";
-                        } else if (cnt > 1) {
-                            status = "AMBIGUOUS";
-                            statusNote = "Matched " + cnt + " places; needs more context";
-                        } else {
-                            status = "NOT_FOUND";
-                            statusNote = "Search snippet not found verbatim in file";
-                        }
-                    }
-                } catch (SecurityException se) {
-                    status = "BLOCKED";
-                    statusNote = se.getMessage() != null ? se.getMessage() : "Restricted path";
-                } catch (Exception e) {
-                    status = "ERROR";
-                    statusNote = e.getMessage() != null ? e.getMessage() : "Validation error";
-                }
-            }
-
-            try {
-                out.put(new JSONObject()
-                    .put("action", action)
-                    .put("path", relPath)
-                    .put("reason", reason)
-                    .put("search", search)
-                    .put("replace", replace)
-                    .put("status", status)
-                    .put("status_note", statusNote)
-                    .put("applicable", "VALID".equals(status) || "NEW_FILE".equals(status) || "OVERWRITE".equals(status))
-                    .put("diff_preview", buildUnifiedDiffPreview(relPath, search, replace)));
-            } catch (Exception ignored) {
-            }
-        }
-        return out;
-    }
-
+    // Unified diff preview helper shared with AiAgentOrchestrator
     @NonNull
     public static String buildUnifiedDiffPreview(@NonNull String relPath, @NonNull String search, @NonNull String replace) {
         StringBuilder sb = new StringBuilder();
@@ -1804,7 +1331,7 @@ public final class AiAppAssistantEngine {
         }
         File keyFile = new File(keyDir, ".ai_master.key");
         if (keyFile.isFile() && keyFile.length() == 32) {
-            return new SecretKeySpec(readFileBytes(keyFile), "AES");
+            return new SecretKeySpec(ApkBuilderUtils.readFileBytes(keyFile), "AES");
         }
         byte[] rawKey = new byte[32];
         new SecureRandom().nextBytes(rawKey);
@@ -1885,53 +1412,14 @@ public final class AiAppAssistantEngine {
         return u;
     }
 
-    private static int countOccurrences(@NonNull String haystack, @NonNull String needle) {
-        if (needle.isEmpty()) return 0;
-        int count = 0;
-        int idx = 0;
-        while ((idx = haystack.indexOf(needle, idx)) != -1) {
-            count++;
-            idx += needle.length();
-        }
-        return count;
-    }
-
-    @NonNull
-    private static String replaceFirstLiteral(@NonNull String haystack, @NonNull String needle, @NonNull String replacement) {
-        int idx = haystack.indexOf(needle);
-        if (idx < 0) return haystack;
-        return haystack.substring(0, idx) + replacement + haystack.substring(idx + needle.length());
-    }
-
     @NonNull
     private static JSONObject parseJsonObjectSafe(@Nullable String raw) {
-        if (raw == null || raw.trim().isEmpty()) return new JSONObject();
-        try {
-            return new JSONObject(raw);
-        } catch (Exception e) {
-            return new JSONObject();
-        }
+        return ApkBuilderUtils.parseJsonObjectSafe(raw);
     }
 
     @NonNull
     private static JSONArray parseJsonArraySafe(@Nullable String raw) {
-        if (raw == null || raw.trim().isEmpty()) return new JSONArray();
-        try {
-            return new JSONArray(raw);
-        } catch (Exception e) {
-            return new JSONArray();
-        }
-    }
-
-    @NonNull
-    private static byte[] readFileBytes(@NonNull File file) throws IOException {
-        try (FileInputStream fis = new FileInputStream(file);
-             ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(file.length(), 1024 * 1024))) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
-            return baos.toByteArray();
-        }
+        return ApkBuilderUtils.parseJsonArraySafe(raw);
     }
 
     public static final class DefaultAiHttpClient implements AiHttpClient {

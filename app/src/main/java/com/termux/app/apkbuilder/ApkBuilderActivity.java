@@ -66,7 +66,6 @@ import java.io.File;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1435,13 +1434,7 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
             runOnUiThread(ApkBuilderActivity.this::enforceBlackStatusBar);
         }
 
-        @JavascriptInterface
-        public void showToast(@NonNull String message) {
-            runOnUiThread(() -> Toast.makeText(ApkBuilderActivity.this, message, Toast.LENGTH_SHORT).show());
-        }
-
-        @JavascriptInterface
-        public boolean isBatteryOptimizationIgnored() {
+        private boolean isBatteryOptimizationIgnored() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
             try {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -1486,12 +1479,6 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
             } catch (Exception ignored) {
             }
             return obj.toString();
-        }
-
-        @JavascriptInterface
-        @NonNull
-        public String getDeviceInfo() {
-            return Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ", API " + Build.VERSION.SDK_INT + ")";
         }
 
         @JavascriptInterface
@@ -1540,15 +1527,6 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
                     }
                 });
             });
-        }
-
-        @JavascriptInterface
-        @NonNull
-        public String getInstalledAppStatus(@NonNull String packageName) {
-            LiveAppPreviewManager mgr = new LiveAppPreviewManager(
-                ApkBuilderActivity.this,
-                ApkBuilderDatabaseHelper.getInstance(ApkBuilderActivity.this));
-            return mgr.inspectInstalledPackage(packageName).toString();
         }
 
         @JavascriptInterface
@@ -1693,32 +1671,5 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
             });
         }
 
-        @JavascriptInterface
-        public void preloadInlineSandbox(@NonNull String projectId, @Nullable String artifactId) {
-            mInlineMountExecutor.execute(() -> {
-                try {
-                    ApkBuilderDatabaseHelper db = ApkBuilderDatabaseHelper.getInstance(ApkBuilderActivity.this);
-                    JSONObject proj = db.getProject(projectId, ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID);
-                    if (proj == null) return;
-                    File projDir = new File(proj.optString("source_location", ""));
-                    File apkFile = null;
-                    if (artifactId != null && !artifactId.trim().isEmpty()) {
-                        JSONObject art = db.getArtifact(artifactId.trim(), ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID);
-                        if (art != null) {
-                            File f = new File(art.optString("storage_location", ""));
-                            if (f.isFile()) apkFile = f;
-                        }
-                    }
-                    if (apkFile == null) {
-                        apkFile = LiveAppPreviewManager.findLatestApkOnDisk(db, ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID, projectId, projDir);
-                    }
-                    if (apkFile != null && apkFile.isFile()) {
-                        ApkSandboxRuntime.invalidateProjectSession(projectId);
-                        ApkSandboxRuntime.prepareSessionOffUiThread(ApkBuilderActivity.this, projectId, apkFile, "");
-                    }
-                } catch (Throwable ignored) {
-                }
-            });
-        }
     }
 }
