@@ -466,7 +466,7 @@ public final class TurboBuildAccelerator {
             }
             md.update((byte) '\n');
         }
-        return toHex(md.digest());
+        return ApkBuilderUtils.toHex(md.digest());
     }
 
     /**
@@ -476,7 +476,7 @@ public final class TurboBuildAccelerator {
     public static String computeAssetsFingerprint(@Nullable File assetsDir) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         if (assetsDir == null || !assetsDir.isDirectory()) {
-            return toHex(md.digest());
+            return ApkBuilderUtils.toHex(md.digest());
         }
         List<File> files = new ArrayList<>();
         collectProjectFiles(assetsDir, assetsDir, files, true, 0);
@@ -498,7 +498,7 @@ public final class TurboBuildAccelerator {
             }
             md.update((byte) '\n');
         }
-        return toHex(md.digest());
+        return ApkBuilderUtils.toHex(md.digest());
     }
 
     private static void collectProjectFiles(@NonNull File root, @NonNull File dir,
@@ -863,8 +863,5 @@ public final class TurboBuildAccelerator {
         return Math.max(1L, System.currentTimeMillis() - startMs);
     }
 
-    @NonNull
-    private static String toHex(@NonNull byte[] bytes) {
-        return ApkBuilderUtils.toHex(bytes);
-    }
+
 }

@@ -528,7 +528,7 @@ public final class ApkBuildOrchestrator {
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.ANALYZING_REQUIREMENTS, "ANALYZING",
                 "Inspecting Gradle, AGP, JDK, Android SDK, native tools, and project dependencies");
-            sink.log("PIPELINE", "Analyzing project: " + project.optString("name") + " (GitForge Engine: fix91)");
+            sink.log("PIPELINE", "Analyzing project: " + project.optString("name") + " (GitForge Engine: fix92)");
 
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.GENERATING_MANIFEST, "GENERATING_MANIFEST",

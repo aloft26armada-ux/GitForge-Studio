@@ -2,8 +2,6 @@ package com.termux.app.apkbuilder;
 
 import android.content.Context;
 import android.os.Build;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import androidx.annotation.NonNull;
@@ -24,7 +22,6 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
-import com.termux.shared.termux.TermuxConstants;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -33,7 +30,6 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -54,11 +50,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Complete server-side GitHub Integration Manager for Hybrid Android APK Builder.
@@ -87,7 +79,6 @@ public final class GitHubIntegrationManager {
     private static final long INLINE_UTF8_MAX_BYTES = 256L * 1024L;
     private static final int PARALLEL_BLOB_WORKERS = 6;
 
-    private static final String ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEYSTORE_ALIAS = "hybrid_apk_builder_github_pat_v1";
     private static final Pattern GH_URL_PATTERN = Pattern.compile(
         "^(?:(?:https?|ssh|git)://(?:[^@/\\s]+@)?|(?:git@))?(?:www\\.)?github\\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?(?:/.*)?$",
@@ -491,7 +482,7 @@ public final class GitHubIntegrationManager {
                 // B1: Authenticate user & auto-fill username / author info
                 HttpResponse userResp = mHttp.request("GET", "/user", rawToken, null);
                 if (userResp.statusCode >= 200 && userResp.statusCode < 300) {
-                    JSONObject uJson = parseJsonObjectSafe(userResp.body);
+                    JSONObject uJson = ApkBuilderUtils.parseJsonObjectSafe(userResp.body);
                     String login = uJson.optString("login", "").trim();
                     String uName = uJson.optString("name", "").trim();
                     String uEmail = uJson.optString("email", "").trim();
@@ -568,7 +559,7 @@ public final class GitHubIntegrationManager {
                             String repoPath = "/repos/" + encodePathSeg(curOwner) + "/" + encodePathSeg(curName);
                             HttpResponse rResp = mHttp.request("GET", repoPath, rawToken, null);
                             if (rResp.statusCode >= 200 && rResp.statusCode < 300) {
-                                JSONObject r = parseJsonObjectSafe(rResp.body);
+                                JSONObject r = ApkBuilderUtils.parseJsonObjectSafe(rResp.body);
                                 String defBranch = r.optString("default_branch", "main");
                                 JSONObject brRes = listBranchesWithToken(rawToken, curOwner, curName);
                                 branches = brRes.optJSONArray("branches");
@@ -664,7 +655,7 @@ public final class GitHubIntegrationManager {
             };
             for (File gitCfg : candidates) {
                 if (gitCfg != null && gitCfg.isFile()) {
-                    String content = new String(readFileBytes(gitCfg), StandardCharsets.UTF_8);
+                    String content = new String(ApkBuilderUtils.readFileBytes(gitCfg), StandardCharsets.UTF_8);
                     String[] parsed = parseGitConfigGithubRemote(content);
                     if (parsed != null) {
                         String branch = readGitHeadBranch(new File(gitCfg.getParentFile(), "HEAD"));
@@ -725,7 +716,7 @@ public final class GitHubIntegrationManager {
     private static String readGitHeadBranch(@NonNull File headFile) {
         if (!headFile.isFile()) return null;
         try {
-            String raw = new String(readFileBytes(headFile), StandardCharsets.UTF_8).trim();
+            String raw = new String(ApkBuilderUtils.readFileBytes(headFile), StandardCharsets.UTF_8).trim();
             String prefix = "ref: refs/heads/";
             if (raw.startsWith(prefix)) {
                 return raw.substring(prefix.length()).trim();
@@ -926,7 +917,7 @@ public final class GitHubIntegrationManager {
                 return result;
             }
 
-            JSONObject userJson = parseJsonObjectSafe(userResp.body);
+            JSONObject userJson = ApkBuilderUtils.parseJsonObjectSafe(userResp.body);
             String authUsername = userJson.optString("login", "");
             String authName = userJson.optString("name", "");
             String authEmail = userJson.optString("email", "");
@@ -978,7 +969,7 @@ public final class GitHubIntegrationManager {
                 String repoPath = "/repos/" + encodePathSeg(repoOwner) + "/" + encodePathSeg(repoName);
                 HttpResponse repoResp = mHttp.request("GET", repoPath, rawToken, null);
                 if (repoResp.statusCode >= 200 && repoResp.statusCode < 300) {
-                    JSONObject repoJson = parseJsonObjectSafe(repoResp.body);
+                    JSONObject repoJson = ApkBuilderUtils.parseJsonObjectSafe(repoResp.body);
                     repoAccessible = true;
                     defaultBranch = repoJson.optString("default_branch", "main");
                     htmlUrl = repoJson.optString("html_url", "https://github.com/" + repoOwner + "/" + repoName);
@@ -997,7 +988,7 @@ public final class GitHubIntegrationManager {
                     String branchPath = repoPath + "/branches/" + encodeBranchPath(branch);
                     HttpResponse brResp = mHttp.request("GET", branchPath, rawToken, null);
                     if (brResp.statusCode >= 200 && brResp.statusCode < 300) {
-                        JSONObject brJson = parseJsonObjectSafe(brResp.body);
+                        JSONObject brJson = ApkBuilderUtils.parseJsonObjectSafe(brResp.body);
                         branchExists = true;
                         JSONObject cObj = brJson.optJSONObject("commit");
                         branchSha = cObj != null ? cObj.optString("sha", "") : "";
@@ -1005,7 +996,7 @@ public final class GitHubIntegrationManager {
                             "Branch '" + branch + "' exists" + (branchSha.isEmpty() ? "" : " (HEAD " + shortSha(branchSha) + ")")));
                     } else if (brResp.statusCode == 404) {
                         HttpResponse listBr = mHttp.request("GET", repoPath + "/branches?per_page=1", rawToken, null);
-                        JSONArray brArr = parseJsonArraySafe(listBr.body);
+                        JSONArray brArr = ApkBuilderUtils.parseJsonArraySafe(listBr.body);
                         if (listBr.statusCode >= 200 && listBr.statusCode < 300 && brArr.length() == 0) {
                             repoEmpty = true;
                             checks.put(makeCheck("branch", "Branch Availability", true,
@@ -1112,7 +1103,7 @@ public final class GitHubIntegrationManager {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw mapApiError(resp, "repository", token);
             }
-            JSONArray arr = parseJsonArraySafe(resp.body);
+            JSONArray arr = ApkBuilderUtils.parseJsonArraySafe(resp.body);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject r = arr.optJSONObject(i);
                 if (r == null) continue;
@@ -1169,7 +1160,7 @@ public final class GitHubIntegrationManager {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw mapApiError(resp, "repository", token);
             }
-            JSONArray arr = parseJsonArraySafe(resp.body);
+            JSONArray arr = ApkBuilderUtils.parseJsonArraySafe(resp.body);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject b = arr.optJSONObject(i);
                 if (b == null) continue;
@@ -1204,7 +1195,7 @@ public final class GitHubIntegrationManager {
         if (repoResp.statusCode < 200 || repoResp.statusCode >= 300) {
             throw mapApiError(repoResp, "repository", token);
         }
-        JSONObject r = parseJsonObjectSafe(repoResp.body);
+        JSONObject r = ApkBuilderUtils.parseJsonObjectSafe(repoResp.body);
         String defaultBranch = r.optString("default_branch", "main");
         JSONObject existing = mDb.getGithubConfigRaw(cleanOwner);
         String targetBranch = branchOverride != null && !branchOverride.trim().isEmpty()
@@ -1284,7 +1275,7 @@ public final class GitHubIntegrationManager {
             throw mapApiError(resp, "branch", token);
         }
 
-        JSONArray rawArr = parseJsonArraySafe(resp.body);
+        JSONArray rawArr = ApkBuilderUtils.parseJsonArraySafe(resp.body);
         JSONArray outCommits = new JSONArray();
         for (int i = 0; i < rawArr.length(); i++) {
             JSONObject c = rawArr.optJSONObject(i);
@@ -1568,7 +1559,7 @@ public final class GitHubIntegrationManager {
 
         HttpResponse refResp = mHttp.request("GET", repoApiBase + "/git/ref/heads/" + encodeBranchPath(branch), token, null);
         if (refResp.statusCode >= 200 && refResp.statusCode < 300) {
-            JSONObject refJson = parseJsonObjectSafe(refResp.body);
+            JSONObject refJson = ApkBuilderUtils.parseJsonObjectSafe(refResp.body);
             JSONObject obj = refJson.optJSONObject("object");
             headCommitSha = obj != null ? obj.optString("sha", "") : "";
         } else if (refResp.statusCode == 409) {
@@ -1594,7 +1585,7 @@ public final class GitHubIntegrationManager {
             if (repoInfoResp.statusCode < 200 || repoInfoResp.statusCode >= 300) {
                 throw mapApiError(repoInfoResp, "repository", token);
             }
-            String defBranch = parseJsonObjectSafe(repoInfoResp.body).optString("default_branch", "main");
+            String defBranch = ApkBuilderUtils.parseJsonObjectSafe(repoInfoResp.body).optString("default_branch", "main");
             HttpResponse defRefResp = mHttp.request("GET", repoApiBase + "/git/ref/heads/" + encodeBranchPath(defBranch), token, null);
             if (defRefResp.statusCode == 409) {
                 Map.Entry<String, File> first = fileList.get(0);
@@ -1608,7 +1599,7 @@ public final class GitHubIntegrationManager {
                         System.currentTimeMillis() - pushStartedAt, warnings);
                 }
             } else if (defRefResp.statusCode >= 200 && defRefResp.statusCode < 300) {
-                JSONObject defObj = parseJsonObjectSafe(defRefResp.body).optJSONObject("object");
+                JSONObject defObj = ApkBuilderUtils.parseJsonObjectSafe(defRefResp.body).optJSONObject("object");
                 headCommitSha = defObj != null ? defObj.optString("sha", "") : "";
                 JSONObject createRefBody = new JSONObject()
                     .put("ref", "refs/heads/" + branch)
@@ -1632,7 +1623,7 @@ public final class GitHubIntegrationManager {
         if (baseCommitResp.statusCode < 200 || baseCommitResp.statusCode >= 300) {
             throw mapApiError(baseCommitResp, "commit", token);
         }
-        JSONObject baseTreeObj = parseJsonObjectSafe(baseCommitResp.body).optJSONObject("tree");
+        JSONObject baseTreeObj = ApkBuilderUtils.parseJsonObjectSafe(baseCommitResp.body).optJSONObject("tree");
         String currentTreeSha = baseTreeObj != null ? baseTreeObj.optString("sha", "") : "";
 
         // Step A: Fetch remote recursive tree & skip unchanged files via Git Blob SHA-1 diff
@@ -1644,7 +1635,7 @@ public final class GitHubIntegrationManager {
                 HttpResponse remoteTreeResp = mHttp.request("GET",
                     repoApiBase + "/git/trees/" + currentTreeSha + "?recursive=1", token, null);
                 if (remoteTreeResp.statusCode >= 200 && remoteTreeResp.statusCode < 300) {
-                    JSONObject rtJson = parseJsonObjectSafe(remoteTreeResp.body);
+                    JSONObject rtJson = ApkBuilderUtils.parseJsonObjectSafe(remoteTreeResp.body);
                     JSONArray rtArr = rtJson.optJSONArray("tree");
                     if (rtArr != null) {
                         for (int i = 0; i < rtArr.length(); i++) {
@@ -1749,7 +1740,7 @@ public final class GitHubIntegrationManager {
                         if (blobResp.statusCode < 200 || blobResp.statusCode >= 300) {
                             throw mapApiError(blobResp, "blob upload (" + relPath + ")", token);
                         }
-                        String blobSha = parseJsonObjectSafe(blobResp.body).optString("sha", "");
+                        String blobSha = ApkBuilderUtils.parseJsonObjectSafe(blobResp.body).optString("sha", "");
                         if (blobSha.isEmpty()) {
                             throw new GitHubApiException(502, "BLOB_FAILED", "GitHub did not return a blob SHA for " + relPath);
                         }
@@ -1823,7 +1814,7 @@ public final class GitHubIntegrationManager {
             if (treeResp.statusCode < 200 || treeResp.statusCode >= 300) {
                 throw mapApiError(treeResp, "tree creation", token);
             }
-            currentTreeSha = parseJsonObjectSafe(treeResp.body).optString("sha", "");
+            currentTreeSha = ApkBuilderUtils.parseJsonObjectSafe(treeResp.body).optString("sha", "");
             if (currentTreeSha.isEmpty()) {
                 throw new GitHubApiException(502, "TREE_FAILED", "GitHub did not return a tree SHA.");
             }
@@ -1848,7 +1839,7 @@ public final class GitHubIntegrationManager {
         if (commitResp.statusCode < 200 || commitResp.statusCode >= 300) {
             throw mapApiError(commitResp, "commit creation", token);
         }
-        String newCommitSha = parseJsonObjectSafe(commitResp.body).optString("sha", "");
+        String newCommitSha = ApkBuilderUtils.parseJsonObjectSafe(commitResp.body).optString("sha", "");
         if (newCommitSha.isEmpty()) {
             throw new GitHubApiException(502, "COMMIT_FAILED", "GitHub did not return a commit SHA.");
         }
@@ -1940,7 +1931,7 @@ public final class GitHubIntegrationManager {
      */
     @Nullable
     public static String readStrictUtf8IfText(@NonNull File file) throws IOException {
-        byte[] raw = readFileBytes(file);
+        byte[] raw = ApkBuilderUtils.readFileBytes(file);
         for (byte b : raw) {
             if (b == 0) return null;
         }
@@ -1959,7 +1950,7 @@ public final class GitHubIntegrationManager {
                                                @NonNull String relPath, @NonNull File file,
                                                @NonNull String message, @NonNull String authorName,
                                                @NonNull String authorEmail, @NonNull String token) throws Exception {
-        byte[] raw = readFileBytes(file);
+        byte[] raw = ApkBuilderUtils.readFileBytes(file);
         JSONObject req = new JSONObject();
         req.put("message", message);
         req.put("content", Base64.encodeToString(raw, Base64.NO_WRAP));
@@ -1971,7 +1962,7 @@ public final class GitHubIntegrationManager {
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
             throw mapApiError(resp, "repository initialization", token);
         }
-        JSONObject commitObj = parseJsonObjectSafe(resp.body).optJSONObject("commit");
+        JSONObject commitObj = ApkBuilderUtils.parseJsonObjectSafe(resp.body).optJSONObject("commit");
         return commitObj != null ? commitObj.optString("sha", "") : "";
     }
 
@@ -2045,75 +2036,17 @@ public final class GitHubIntegrationManager {
 
     @NonNull
     private SecretKey getOrCreateMasterKey() throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER);
-                ks.load(null);
-                if (ks.containsAlias(KEYSTORE_ALIAS)) {
-                    KeyStore.Entry entry = ks.getEntry(KEYSTORE_ALIAS, null);
-                    if (entry instanceof KeyStore.SecretKeyEntry) {
-                        return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
-                    }
-                }
-                KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE_PROVIDER);
-                kg.init(new KeyGenParameterSpec.Builder(
-                    KEYSTORE_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build());
-                return kg.generateKey();
-            } catch (Throwable ignored) {
-            }
-        }
-
-        File keyFile = new File(mPrivateKeyDir, ".github_master.key");
-        if (keyFile.isFile() && keyFile.length() == 32) {
-            return new SecretKeySpec(readFileBytes(keyFile), "AES");
-        }
-        byte[] rawKey = new byte[32];
-        new SecureRandom().nextBytes(rawKey);
-        if (!mPrivateKeyDir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            mPrivateKeyDir.mkdirs();
-        }
-        try (FileOutputStream fos = new FileOutputStream(keyFile)) {
-            fos.write(rawKey);
-            fos.flush();
-        }
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setReadable(false, false);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setReadable(true, true);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setWritable(false, false);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setWritable(true, true);
-        return new SecretKeySpec(rawKey, "AES");
+        return ApkBuilderUtils.getOrCreateAesMasterKey(KEYSTORE_ALIAS, mPrivateKeyDir, ".github_master.key");
     }
 
     @NonNull
     private String[] encryptToken(@NonNull String rawToken) throws Exception {
-        SecretKey key = getOrCreateMasterKey();
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        byte[] iv = cipher.getIV();
-        byte[] encrypted = cipher.doFinal(rawToken.getBytes(StandardCharsets.UTF_8));
-        return new String[] {
-            Base64.encodeToString(encrypted, Base64.NO_WRAP),
-            Base64.encodeToString(iv, Base64.NO_WRAP)
-        };
+        return ApkBuilderUtils.encryptAesGcm(getOrCreateMasterKey(), rawToken);
     }
 
     @NonNull
     private String decryptToken(@NonNull String cipherB64, @NonNull String ivB64) throws Exception {
-        SecretKey key = getOrCreateMasterKey();
-        byte[] iv = Base64.decode(ivB64, Base64.DEFAULT);
-        byte[] encrypted = Base64.decode(cipherB64, Base64.DEFAULT);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+        return ApkBuilderUtils.decryptAesGcm(getOrCreateMasterKey(), cipherB64, ivB64);
     }
 
     @NonNull
@@ -2239,7 +2172,7 @@ public final class GitHubIntegrationManager {
     private static GitHubApiException mapApiError(@NonNull HttpResponse resp,
                                                   @NonNull String context,
                                                   @Nullable String rawToken) {
-        JSONObject errJson = parseJsonObjectSafe(resp.body);
+        JSONObject errJson = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
         String apiMsg = redactToken(errJson.optString("message", "").trim(), rawToken);
         int code = resp.statusCode;
         if (code == 401) {
@@ -2294,15 +2227,7 @@ public final class GitHubIntegrationManager {
             .put("detail", detail);
     }
 
-    @NonNull
-    private static JSONObject parseJsonObjectSafe(@Nullable String raw) {
-        return ApkBuilderUtils.parseJsonObjectSafe(raw);
-    }
 
-    @NonNull
-    private static JSONArray parseJsonArraySafe(@Nullable String raw) {
-        return ApkBuilderUtils.parseJsonArraySafe(raw);
-    }
 
     @NonNull
     private static String encodePathSeg(@NonNull String s) {
@@ -2345,10 +2270,7 @@ public final class GitHubIntegrationManager {
         return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
-    @NonNull
-    private static byte[] readFileBytes(@NonNull File file) throws IOException {
-        return ApkBuilderUtils.readFileBytes(file);
-    }
+
 
     public static final class DefaultGitHubHttpClient implements GitHubHttpClient {
 
@@ -2475,9 +2397,7 @@ public final class GitHubIntegrationManager {
 
         @Nullable
         private File findGitBinary() {
-            File termuxGit = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/git");
-            if (termuxGit.isFile() && termuxGit.canExecute()) return termuxGit;
-            return null;
+            return ApkBuilderUtils.resolveGitBinary();
         }
 
         @Override
@@ -2509,29 +2429,7 @@ public final class GitHubIntegrationManager {
                 }
 
                 // Write ephemeral 0700 GIT_ASKPASS helper — token is read strictly from env var
-                File termuxSh = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/sh");
-                String shPath = termuxSh.isFile() ? termuxSh.getAbsolutePath() : "/system/bin/sh";
-                String script = "#!" + shPath + "\n"
-                    + "case \"$1\" in\n"
-                    + "  *Username*|*username*) printf '%s\\n' 'x-access-token' ;;\n"
-                    + "  *) printf '%s\\n' \"$GH_ASKPASS_TOKEN\" ;;\n"
-                    + "esac\n";
-                try (FileOutputStream fos = new FileOutputStream(askPassFile)) {
-                    fos.write(script.getBytes(StandardCharsets.UTF_8));
-                    fos.flush();
-                }
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setReadable(false, false);
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setReadable(true, true);
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setWritable(false, false);
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setWritable(true, true);
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setExecutable(false, false);
-                //noinspection ResultOfMethodCallIgnored
-                askPassFile.setExecutable(true, true);
+                ApkBuilderUtils.writeGitAskPassScript(askPassFile);
 
                 progress.onProgress("GIT_INIT", 0, totalStaged, 0L, req.totalBytes, 8,
                     "Initializing fast native git packfile engine...");
@@ -2707,15 +2605,7 @@ public final class GitHubIntegrationManager {
             pb.directory(workDir);
             pb.redirectErrorStream(true);
             Map<String, String> env = pb.environment();
-            String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
-            env.put("PREFIX", prefix);
-            env.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
-            env.put("TMPDIR", prefix + "/tmp");
-            env.put("PATH", prefix + "/bin:" + System.getenv("PATH"));
-            env.put("LD_LIBRARY_PATH", prefix + "/lib");
-            env.put("GIT_TERMINAL_PROMPT", "0");
-            env.put("GIT_ASKPASS", askPassFile.getAbsolutePath());
-            env.put("GH_ASKPASS_TOKEN", token);
+            ApkBuilderUtils.populateTermuxGitEnv(env, askPassFile, token);
             env.put("GIT_AUTHOR_NAME", authorName);
             env.put("GIT_AUTHOR_EMAIL", authorEmail);
             env.put("GIT_COMMITTER_NAME", authorName);

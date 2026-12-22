@@ -183,7 +183,7 @@ public final class CrashRecoveryAnalyzer {
                 .put("column", Math.max(0, colNum))
                 .put("symbol", symbol)
                 .put("kind", kind)
-                .put("raw", truncate(rawLine, 260))
+                .put("raw", ApkBuilderUtils.truncate(rawLine, 260))
                 .put("snippet", snippet);
             out.put(key, frame);
         } catch (Exception ignored) {
@@ -215,9 +215,9 @@ public final class CrashRecoveryAnalyzer {
             }
         }
 
-        if (!lastCausedBy.isEmpty()) return truncate(lastCausedBy, 280);
-        if (!firstException.isEmpty()) return truncate(firstException, 280);
-        if (!firstCompilerError.isEmpty()) return truncate(firstCompilerError, 280);
+        if (!lastCausedBy.isEmpty()) return ApkBuilderUtils.truncate(lastCausedBy, 280);
+        if (!firstException.isEmpty()) return ApkBuilderUtils.truncate(firstException, 280);
+        if (!firstCompilerError.isEmpty()) return ApkBuilderUtils.truncate(firstCompilerError, 280);
         return "";
     }
 
@@ -402,8 +402,5 @@ public final class CrashRecoveryAnalyzer {
         }
     }
 
-    @NonNull
-    private static String truncate(@NonNull String s, int max) {
-        return ApkBuilderUtils.truncate(s, max);
-    }
+
 }

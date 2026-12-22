@@ -541,24 +541,14 @@ public final class ProjectManagerAndScaffolder {
     public JSONObject saveVisualSchemaAndGenerate(@NonNull File projectDir, @NonNull String packageName,
                                                   @NonNull String language, @NonNull JSONObject schema,
                                                   boolean overwriteApproved) throws Exception {
-        File metaDir = new File(projectDir, ".apkbuilder");
-        //noinspection ResultOfMethodCallIgnored
-        metaDir.mkdirs();
-        File hashFile = new File(metaDir, "generated_hashes.json");
-        JSONObject prevHashes = hashFile.isFile()
-            ? new JSONObject(BuildRequirementDetector.readFileQuietly(hashFile))
-            : new JSONObject();
-
         JSONArray screens = schema.optJSONArray("screens");
         if (screens == null) screens = new JSONArray();
 
-        JSONArray conflicts = new JSONArray();
-        List<File> targetFiles = new ArrayList<>();
-        List<String> targetContents = new ArrayList<>();
-
         String pkgPath = packageName.replace('.', '/');
         boolean isKotlin = "kotlin".equalsIgnoreCase(language);
+        String ext = isKotlin ? ".kt" : ".java";
 
+        JSONArray generatedPaths = new JSONArray();
         for (int i = 0; i < screens.length(); i++) {
             JSONObject screen = screens.getJSONObject(i);
             String screenName = screen.optString("name", "MainActivity").replaceAll("[^A-Za-z0-9_]", "");
@@ -567,52 +557,17 @@ public final class ProjectManagerAndScaffolder {
             if (!layoutName.endsWith(".xml")) layoutName += ".xml";
 
             File layoutFile = new File(projectDir, "app/src/main/res/layout/" + layoutName);
-            targetFiles.add(layoutFile);
-            targetContents.add(generateAndroidXmlForScreen(screen));
+            writeText(layoutFile, generateAndroidXmlForScreen(screen));
+            generatedPaths.put(ApkBuilderUtils.getRelativePath(projectDir, layoutFile));
 
-            String ext = isKotlin ? ".kt" : ".java";
             File actFile = new File(projectDir, "app/src/main/java/" + pkgPath + "/" + screenName + ext);
-            targetFiles.add(actFile);
-            targetContents.add(generateActivityCodeForScreen(packageName, screenName, layoutName.replace(".xml", ""), isKotlin));
+            writeText(actFile, generateActivityCodeForScreen(packageName, screenName, layoutName.replace(".xml", ""), isKotlin));
+            generatedPaths.put(ApkBuilderUtils.getRelativePath(projectDir, actFile));
         }
 
-        if (!overwriteApproved) {
-            for (File f : targetFiles) {
-                if (f.isFile()) {
-                    String rel = getRelativePath(projectDir, f);
-                    String recordedHash = prevHashes.optString(rel, "");
-                    String currentHash = GlobalResourceCacheManager.computeFileSha256(f);
-                    if (!recordedHash.isEmpty() && !recordedHash.equalsIgnoreCase(currentHash)) {
-                        conflicts.put(rel);
-                    }
-                }
-            }
-            if (conflicts.length() > 0) {
-                JSONObject blocked = new JSONObject();
-                blocked.put("ok", false);
-                blocked.put("requires_approval", true);
-                blocked.put("modified_files", conflicts);
-                blocked.put("error", "Custom user code detected in " + conflicts.length()
-                    + " file(s). Explicit user approval is required before Visual Builder overwrites them.");
-                return blocked;
-            }
-        }
-
-        JSONArray generatedPaths = new JSONArray();
-        for (int i = 0; i < targetFiles.size(); i++) {
-            File f = targetFiles.get(i);
-            writeText(f, targetContents.get(i));
-            String rel = getRelativePath(projectDir, f);
-            prevHashes.put(rel, GlobalResourceCacheManager.computeFileSha256(f));
-            generatedPaths.put(rel);
-        }
-        writeText(new File(metaDir, "screens.json"), schema.toString(2));
-        writeText(hashFile, prevHashes.toString(2));
-
-        JSONObject res = new JSONObject();
-        res.put("ok", true);
-        res.put("generated_files", generatedPaths);
-        return res;
+        return new JSONObject()
+            .put("ok", true)
+            .put("generated_files", generatedPaths);
     }
 
     @NonNull
@@ -1110,13 +1065,7 @@ public final class ProjectManagerAndScaffolder {
 
     @NonNull
     public static String getRelativePath(@NonNull File root, @NonNull File child) {
-        String r = root.getAbsolutePath();
-        String c = child.getAbsolutePath();
-        if (c.startsWith(r)) {
-            String rel = c.substring(r.length()).replace('\\', '/');
-            return rel.startsWith("/") ? rel.substring(1) : rel;
-        }
-        return child.getName();
+        return ApkBuilderUtils.getRelativePath(root, child);
     }
 
     public static void writeText(@NonNull File file, @NonNull String content) throws IOException {

@@ -850,14 +850,6 @@ public final class ProotDistroManager {
     }
 
     @NonNull
-    public JSONObject startExecCommandAsync(@NonNull String alias, @NonNull String command) {
-        String safeAlias = ProotDesktopPreset.sanitizeAlias(alias);
-        if (command.trim().isEmpty()) return errorJson("Command is empty");
-        String script = buildExecCommandScript(safeAlias, command);
-        return startAsyncTask("Exec (" + safeAlias + ")", safeAlias, script, () -> recordDistroUsed(safeAlias));
-    }
-
-    @NonNull
     public JSONObject cancelActiveTask() {
         Process p = mActiveProcess;
         if (p != null) {

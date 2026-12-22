@@ -3185,4 +3185,51 @@ public class HybridApkBuilderAcceptanceTest {
         assertEquals("short", ApkBuilderUtils.truncate("short", 10));
         assertEquals("key=***REDACTED*** ok", ApkBuilderUtils.redactSecrets("key=superSecret123 ok", "superSecret123"));
     }
+
+    @Test
+    public void test56_fix92ConsolidatedSecretVaultZipEocdGitAskPassAndRelativePath() throws Exception {
+        // 1. AES-256-GCM Secret Vault round-trip using fallback key file
+        File keyDir = new File(mTempRoot, "vault_keys");
+        javax.crypto.SecretKey key1 = ApkBuilderUtils.getOrCreateAesMasterKey("test_fix92_alias", keyDir, ".test_vault.key");
+        javax.crypto.SecretKey key2 = ApkBuilderUtils.getOrCreateAesMasterKey("test_fix92_alias", keyDir, ".test_vault.key");
+        String[] enc = ApkBuilderUtils.encryptAesGcm(key1, "ghp_super_secret_token_92");
+        assertFalse(enc[0].contains("ghp_super_secret_token_92"));
+        assertEquals("ghp_super_secret_token_92", ApkBuilderUtils.decryptAesGcm(key2, enc[0], enc[1]));
+
+        // 2. Shared ZIP EOCD / Central Directory locator
+        File sampleZip = new File(mTempRoot, "eocd_sample.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(sampleZip))) {
+            zos.putNextEntry(new ZipEntry("a.txt"));
+            zos.write("hello".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("b.txt"));
+            zos.write("world".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(sampleZip, "r")) {
+            ApkBuilderUtils.ZipCentralDirInfo cd = ApkBuilderUtils.findZipCentralDirectory(raf);
+            assertNotNull(cd);
+            assertEquals(2, cd.totalEntries);
+            assertTrue(cd.cdOffset > 0 && cd.cdSize > 0);
+        }
+
+        // 3. Shared GIT_ASKPASS script + env helper
+        File askPass = new File(mTempRoot, "test_askpass.sh");
+        ApkBuilderUtils.writeGitAskPassScript(askPass);
+        assertTrue(askPass.isFile() && askPass.canExecute());
+        String askContent = BuildRequirementDetector.readFileQuietly(askPass);
+        assertTrue(askContent.contains("GH_ASKPASS_TOKEN"));
+        assertFalse("PAT must never be written into askpass script", askContent.contains("ghp_"));
+        Map<String, String> gitEnv = new HashMap<>();
+        ApkBuilderUtils.populateTermuxGitEnv(gitEnv, askPass, "ghp_tok_env");
+        assertEquals("0", gitEnv.get("GIT_TERMINAL_PROMPT"));
+        assertEquals(askPass.getAbsolutePath(), gitEnv.get("GIT_ASKPASS"));
+        assertEquals("ghp_tok_env", gitEnv.get("GH_ASKPASS_TOKEN"));
+
+        // 4. Shared getRelativePath helper
+        File base = new File(mTempRoot, "rel_base");
+        File nested = new File(base, "app/src/main/Main.kt");
+        ProjectManagerAndScaffolder.writeText(nested, "fun main() {}\n");
+        assertEquals("app/src/main/Main.kt", ApkBuilderUtils.getRelativePath(base, nested));
+    }
 }

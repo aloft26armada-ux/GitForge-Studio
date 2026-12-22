@@ -707,7 +707,7 @@ public final class GlobalResourceCacheManager {
                     md.update(("|" + name).getBytes(StandardCharsets.UTF_8));
                 }
             }
-            return toHex(md.digest());
+            return ApkBuilderUtils.toHex(md.digest());
         }
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         List<File> files = new ArrayList<>();
@@ -718,7 +718,7 @@ public final class GlobalResourceCacheManager {
             String rel = f.getAbsolutePath().substring(base.length());
             md.update((rel + ":" + f.length() + "\n").getBytes(StandardCharsets.UTF_8));
         }
-        return toHex(md.digest());
+        return ApkBuilderUtils.toHex(md.digest());
     }
 
     @NonNull
@@ -813,8 +813,5 @@ public final class GlobalResourceCacheManager {
         return "res_" + raw;
     }
 
-    @NonNull
-    private static String toHex(@NonNull byte[] bytes) {
-        return ApkBuilderUtils.toHex(bytes);
-    }
+
 }

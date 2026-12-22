@@ -5,7 +5,6 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -514,7 +512,7 @@ public final class LocalGitWorkflowManager {
         @Override
         public GitResult run(@NonNull File workDir, @Nullable String token,
                              @NonNull List<String> gitArgs, int timeoutSec) throws Exception {
-            File gitBin = resolveGitBinary();
+            File gitBin = ApkBuilderUtils.resolveGitBinary();
             if (gitBin == null) {
                 throw new IOException("git binary not found. Install git in Termux (`pkg install git`).");
             }
@@ -529,30 +527,11 @@ public final class LocalGitWorkflowManager {
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.directory(workDir);
                 pb.redirectErrorStream(true);
-                Map<String, String> env = pb.environment();
-                String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
-                env.put("PREFIX", prefix);
-                env.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
-                env.put("TMPDIR", prefix + "/tmp");
-                env.put("PATH", prefix + "/bin:" + System.getenv("PATH"));
-                env.put("LD_LIBRARY_PATH", prefix + "/lib");
-                env.put("GIT_TERMINAL_PROMPT", "0");
-
                 if (token != null && !token.isEmpty()) {
                     askPass = new File(mCtx.getCacheDir(), "gf_git_askpass_" + UUID.randomUUID().toString().substring(0, 8) + ".sh");
-                    File shBin = new File(prefix, "bin/sh");
-                    String shebang = shBin.isFile() ? ("#!" + shBin.getAbsolutePath()) : "#!/bin/sh";
-                    ProjectManagerAndScaffolder.writeText(askPass,
-                        shebang + "\n"
-                        + "case \"$1\" in\n"
-                        + "  *Username*|*username*) echo 'x-access-token' ;;\n"
-                        + "  *) echo \"$GH_ASKPASS_TOKEN\" ;;\n"
-                        + "esac\n");
-                    //noinspection ResultOfMethodCallIgnored
-                    askPass.setExecutable(true, true);
-                    env.put("GIT_ASKPASS", askPass.getAbsolutePath());
-                    env.put("GH_ASKPASS_TOKEN", token);
+                    ApkBuilderUtils.writeGitAskPassScript(askPass);
                 }
+                ApkBuilderUtils.populateTermuxGitEnv(pb.environment(), askPass, token);
 
                 Process p = pb.start();
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -583,17 +562,5 @@ public final class LocalGitWorkflowManager {
             }
         }
 
-        @Nullable
-        private static File resolveGitBinary() {
-            File[] candidates = new File[]{
-                new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "git"),
-                new File("/usr/bin/git"),
-                new File("/bin/git")
-            };
-            for (File f : candidates) {
-                if (f.isFile() && f.canExecute()) return f;
-            }
-            return null;
-        }
     }
 }

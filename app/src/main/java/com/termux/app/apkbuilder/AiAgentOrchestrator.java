@@ -327,7 +327,7 @@ public final class AiAgentOrchestrator {
             }
             if (!projectId.isEmpty()) session.projectId = projectId;
             if ("New AI Session".equals(session.title) && !displayPrompt.isEmpty()) {
-                session.title = truncate(displayPrompt.replace('\n', ' ').trim(), 48);
+                session.title = ApkBuilderUtils.truncate(displayPrompt.replace('\n', ' ').trim(), 48);
             }
             session.autoApprove = autoApprove;
             session.maxStepsPerTurn = reqMaxSteps;
@@ -379,7 +379,7 @@ public final class AiAgentOrchestrator {
         AgentSession session = resolveOrCreateSession(cleanOwner, sessionId, projectId);
         if (!projectId.isEmpty()) session.projectId = projectId;
         if ("New AI Session".equals(session.title) && !displayPrompt.isEmpty()) {
-            session.title = truncate(displayPrompt.replace('\n', ' ').trim(), 48);
+            session.title = ApkBuilderUtils.truncate(displayPrompt.replace('\n', ' ').trim(), 48);
         }
         session.autoApprove = autoApprove;
         session.maxStepsPerTurn = reqMaxSteps;
@@ -670,7 +670,7 @@ public final class AiAgentOrchestrator {
 
                     toolFeedback.append("\n--- TOOL RESULT: ").append(toolName)
                         .append(" (").append(ok ? "OK" : "ERROR").append(") ---\n")
-                        .append(truncate(execResult.optString("output", ""), MAX_TOOL_OUTPUT_CHARS))
+                        .append(ApkBuilderUtils.truncate(execResult.optString("output", ""), MAX_TOOL_OUTPUT_CHARS))
                         .append("\n");
                 }
 
@@ -842,8 +842,8 @@ public final class AiAgentOrchestrator {
                     ProjectManagerAndScaffolder.writeText(target, content);
                     String diff = AiAppAssistantEngine.buildUnifiedDiffPreview(
                         relPath,
-                        existed ? truncate(prevText, 1200) : "",
-                        truncate(content, 2400)
+                        existed ? ApkBuilderUtils.truncate(prevText, 1200) : "",
+                        ApkBuilderUtils.truncate(content, 2400)
                     );
                     return res.put("ok", true)
                         .put("mutated", true)
@@ -1295,7 +1295,7 @@ public final class AiAgentOrchestrator {
                     File f = mProjects.resolveSafeProjectFile(projectDir, p);
                     if (f.isFile() && f.length() <= 128 * 1024) {
                         sb.append("--- ").append(p).append(" ---\n")
-                          .append(truncate(BuildRequirementDetector.readFileQuietly(f), 6000)).append("\n");
+                          .append(ApkBuilderUtils.truncate(BuildRequirementDetector.readFileQuietly(f), 6000)).append("\n");
                     } else {
                         sb.append("- ").append(p).append(" (does not exist yet)\n");
                     }
@@ -1717,11 +1717,11 @@ public final class AiAgentOrchestrator {
                 .put("project_id", s.projectId != null ? s.projectId : "")
                 .put("step", step)
                 .put("tool_name", toolName)
-                .put("args_summary", truncate(summary, 220))
+                .put("args_summary", ApkBuilderUtils.truncate(summary, 220))
                 .put("status", status)
                 .put("mutated", mutated)
                 .put("duration_ms", durationMs)
-                .put("output_snippet", truncate(output, 600))
+                .put("output_snippet", ApkBuilderUtils.truncate(output, 600))
                 .put("created_at", System.currentTimeMillis());
             if (exitCode != null) entry.put("exit_code", exitCode.intValue());
             mDb.insertAgentAuditEntry(entry);
@@ -1869,11 +1869,11 @@ public final class AiAgentOrchestrator {
             case "edit_file": return "✏️ Edit file: " + firstNonEmpty(args, "path", "file_path", "filepath", "file", "filename");
             case "delete_file": return "🗑 Delete file: " + firstNonEmpty(args, "path", "file_path", "filepath", "file", "filename");
             case "download_file": return "⬇ Download -> " + firstNonEmpty(args, "dest_path", "path", "file_path", "destination", "output_path");
-            case "run_termux_command": return "⌘ Termux: " + truncate(firstNonEmpty(args, "command", "cmd", "shell_command", "bash_command", "script"), 72);
+            case "run_termux_command": return "⌘ Termux: " + ApkBuilderUtils.truncate(firstNonEmpty(args, "command", "cmd", "shell_command", "bash_command", "script"), 72);
             case "run_gradle_verify": return "⚙ Gradle: " + firstNonEmpty(args, "task", "gradle_task", "command");
             case "proot_list_distros": return "🐧 PRoot: List distros & X11 status";
             case "proot_install_distro": return "🐧 PRoot Install: " + firstNonEmpty(args, "alias", "distro", "image", "oci_image", "name");
-            case "proot_exec": return "🐧 PRoot [" + firstNonEmpty(args, "alias", "distro", "container") + "]: " + truncate(firstNonEmpty(args, "command", "cmd", "script"), 60);
+            case "proot_exec": return "🐧 PRoot [" + firstNonEmpty(args, "alias", "distro", "container") + "]: " + ApkBuilderUtils.truncate(firstNonEmpty(args, "command", "cmd", "script"), 60);
             case "proot_setup_desktop": return "🖥 PRoot Setup Desktop: " + firstNonEmpty(args, "alias", "distro") + " (" + ProotDesktopPreset.normalizeDesktop(firstNonEmpty(args, "desktop", "de")) + ")";
             case "proot_install_app": return "📦 PRoot App: " + firstNonEmpty(args, "app_id", "app", "name") + " -> " + firstNonEmpty(args, "alias", "distro");
             case "proot_desktop_control": return "🖥 PRoot X11: " + firstNonEmpty(args, "action", "op", "mode") + (firstNonEmpty(args, "alias", "distro").isEmpty() ? "" : (" (" + firstNonEmpty(args, "alias", "distro") + ")"));
@@ -1890,10 +1890,7 @@ public final class AiAgentOrchestrator {
         return cnt;
     }
 
-    @NonNull
-    private static String truncate(@NonNull String s, int maxChars) {
-        return ApkBuilderUtils.truncate(s, maxChars);
-    }
+
 
     @NonNull
     private static String tailString(@NonNull String s, int maxChars) {

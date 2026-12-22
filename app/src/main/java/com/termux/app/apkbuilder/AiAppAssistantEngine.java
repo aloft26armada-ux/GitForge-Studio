@@ -3,9 +3,6 @@ package com.termux.app.apkbuilder;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
-import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -17,7 +14,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -25,8 +21,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -40,11 +34,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Build-Aware AI Coding, Debugging & Surgical Patch Engine + Multi-Provider API Key
@@ -67,7 +57,6 @@ public final class AiAppAssistantEngine {
     private static final Pattern PAT_XML_ERR = Pattern.compile("^(?:\\[GRADLE\\]\\s*)?(?:ERROR:)?\\s*(/[^:]+\\.xml):(\\d+)(?::\\d+)?:\\s*(.+)$");
     private static final Pattern PAT_REL_FILE_REF = Pattern.compile("([A-Za-z0-9_./-]+\\.(?:java|kt|kts|xml|gradle|json|js|css|html|properties)):(\\d+)");
 
-    private static final String ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEYSTORE_ALIAS = "hybrid_apk_builder_ai_apikey_v1";
 
     public static final class HttpResponse {
@@ -226,7 +215,7 @@ public final class AiAppAssistantEngine {
     @NonNull
     public JSONObject getPublicAiConfig(@NonNull String ownerId) {
         String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        JSONObject raw = loadRawAiConfigWithLegacyFallback(cleanOwner);
+        JSONObject raw = loadRawAiConfig(cleanOwner);
         JSONObject out = new JSONObject();
         try {
             out.put("ok", true);
@@ -274,7 +263,7 @@ public final class AiAppAssistantEngine {
     @NonNull
     public JSONObject saveAiConfig(@NonNull String ownerId, @NonNull JSONObject body) throws Exception {
         String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        JSONObject existing = loadRawAiConfigWithLegacyFallback(cleanOwner);
+        JSONObject existing = loadRawAiConfig(cleanOwner);
 
         String requestedProvider = body.optString("provider", existing != null ? existing.optString("provider", "auto") : "auto")
             .trim().toLowerCase(Locale.US);
@@ -382,10 +371,7 @@ public final class AiAppAssistantEngine {
             mDb.deleteAiConfig(cleanOwner);
         }
         // Clear legacy SharedPreferences key for default owner too
-        if (mContext != null && ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID.equals(cleanOwner)) {
-            mContext.getSharedPreferences(ApkBuilderLocalServer.PREFS_SETTINGS, Context.MODE_PRIVATE)
-                .edit().remove("gemini_api_key").apply();
-        }
+
         JSONObject out = getPublicAiConfig(cleanOwner);
         try {
             out.put("disconnected", true);
@@ -416,7 +402,7 @@ public final class AiAppAssistantEngine {
                     .put("error", "Enter an API key first to auto-detect provider and fetch models.");
             }
 
-            JSONObject existing = loadRawAiConfigWithLegacyFallback(cleanOwner);
+            JSONObject existing = loadRawAiConfig(cleanOwner);
             String reqProvider = req.optString("provider", "auto").trim().toLowerCase(Locale.US);
             String reqBaseUrl = req.optString("base_url", "").trim();
             boolean persist = req.optBoolean("persist", !usingOverrideKey);
@@ -545,7 +531,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new ProviderHttpException(resp.statusCode, extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject root = parseJsonObjectSafe(resp.body);
+            JSONObject root = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray rawModels = root.optJSONArray("models");
             List<JSONObject> parsed = new ArrayList<>();
             if (rawModels != null) {
@@ -583,7 +569,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new ProviderHttpException(resp.statusCode, extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject root = parseJsonObjectSafe(resp.body);
+            JSONObject root = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray data = root.optJSONArray("data");
             List<JSONObject> parsed = new ArrayList<>();
             if (data != null) {
@@ -621,9 +607,9 @@ public final class AiAppAssistantEngine {
         JSONArray rawArr = null;
         String trimmed = resp.body.trim();
         if (trimmed.startsWith("[")) {
-            rawArr = parseJsonArraySafe(trimmed);
+            rawArr = ApkBuilderUtils.parseJsonArraySafe(trimmed);
         } else {
-            JSONObject root = parseJsonObjectSafe(trimmed);
+            JSONObject root = ApkBuilderUtils.parseJsonObjectSafe(trimmed);
             rawArr = root.optJSONArray("data");
             if (rawArr == null) rawArr = root.optJSONArray("models");
         }
@@ -751,7 +737,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject json = parseJsonObjectSafe(resp.body);
+            JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray cands = json.optJSONArray("candidates");
             if (cands != null && cands.length() > 0) {
                 JSONObject content = cands.getJSONObject(0).optJSONObject("content");
@@ -785,7 +771,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject json = parseJsonObjectSafe(resp.body);
+            JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray content = json.optJSONArray("content");
             if (content != null && content.length() > 0) {
                 StringBuilder sb = new StringBuilder();
@@ -819,7 +805,7 @@ public final class AiAppAssistantEngine {
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
             throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
         }
-        JSONObject json = parseJsonObjectSafe(resp.body);
+        JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
         JSONArray choices = json.optJSONArray("choices");
         if (choices != null && choices.length() > 0) {
             JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
@@ -838,7 +824,7 @@ public final class AiAppAssistantEngine {
                                                     @NonNull String systemPrompt,
                                                     @NonNull List<JSONObject> turns) throws Exception {
         String cleanOwner = GitHubIntegrationManager.normalizeOwnerId(ownerId);
-        JSONObject rawCfg = loadRawAiConfigWithLegacyFallback(cleanOwner);
+        JSONObject rawCfg = loadRawAiConfig(cleanOwner);
         String apiKey = loadDecryptedApiKey(cleanOwner);
         if (apiKey.isEmpty()) {
             throw new IllegalStateException("MISSING_API_KEY: Configure an AI API key in AI Assistant -> API Key & Models first.");
@@ -883,7 +869,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject json = parseJsonObjectSafe(resp.body);
+            JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray cands = json.optJSONArray("candidates");
             if (cands == null || cands.length() == 0) throw new IOException("Gemini returned an empty response.");
             JSONObject contentObj = cands.getJSONObject(0).optJSONObject("content");
@@ -919,7 +905,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject json = parseJsonObjectSafe(resp.body);
+            JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray content = json.optJSONArray("content");
             if (content == null || content.length() == 0) throw new IOException("Anthropic returned an empty response.");
             StringBuilder sb = new StringBuilder();
@@ -956,7 +942,7 @@ public final class AiAppAssistantEngine {
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 throw new IOException(extractProviderError(resp, spec.displayName, apiKey));
             }
-            JSONObject json = parseJsonObjectSafe(resp.body);
+            JSONObject json = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
             JSONArray choices = json.optJSONArray("choices");
             if (choices == null || choices.length() == 0) throw new IOException(spec.displayName + " returned no choices.");
             JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
@@ -1052,7 +1038,7 @@ public final class AiAppAssistantEngine {
         String effectiveKey = (apiKey != null && !apiKey.trim().isEmpty()) ? apiKey.trim() : loadDecryptedApiKey(cleanOwner);
         if (!effectiveKey.isEmpty()) {
             try {
-                JSONObject rawCfg = loadRawAiConfigWithLegacyFallback(cleanOwner);
+                JSONObject rawCfg = loadRawAiConfig(cleanOwner);
                 String providerId = rawCfg != null && !rawCfg.optString("provider", "").isEmpty()
                     ? rawCfg.optString("provider") : detectProviderFromApiKey(effectiveKey, "");
                 ProviderSpec spec = getProviderSpec(providerId);
@@ -1251,44 +1237,14 @@ public final class AiAppAssistantEngine {
     // =========================================================================
 
     @Nullable
-    private JSONObject loadRawAiConfigWithLegacyFallback(@NonNull String ownerId) {
-        if (mDb == null) return null;
-        JSONObject raw = mDb.getAiConfigRaw(ownerId);
-        if (raw != null) return raw;
-
-        // One-time transparent migration from legacy SharedPreferences gemini_api_key for default owner
-        if (mContext != null && ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID.equals(ownerId)) {
-            SharedPreferences sp = mContext.getSharedPreferences(ApkBuilderLocalServer.PREFS_SETTINGS, Context.MODE_PRIVATE);
-            String legacyKey = sp.getString("gemini_api_key", "").trim();
-            if (!legacyKey.isEmpty()) {
-                try {
-                    String prov = detectProviderFromApiKey(legacyKey, "");
-                    ProviderSpec spec = getProviderSpec(prov);
-                    String[] enc = encryptSecret(legacyKey);
-                    JSONObject migrated = new JSONObject();
-                    migrated.put("owner_id", ownerId);
-                    migrated.put("connected", true);
-                    migrated.put("provider", prov);
-                    migrated.put("base_url", spec.defaultBaseUrl);
-                    migrated.put("api_key_encrypted", enc[0]);
-                    migrated.put("api_key_iv", enc[1]);
-                    migrated.put("api_key_masked", maskSecret(legacyKey));
-                    migrated.put("model_id", sp.getString("gemini_model", spec.recommendedModel));
-                    migrated.put("cached_models_json", "[]");
-                    migrated.put("updated_at", System.currentTimeMillis());
-                    mDb.upsertAiConfig(migrated);
-                    return migrated;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return null;
+    private JSONObject loadRawAiConfig(@NonNull String ownerId) {
+        return mDb != null ? mDb.getAiConfigRaw(ownerId) : null;
     }
 
     @NonNull
     private String loadDecryptedApiKey(@NonNull String ownerId) {
         try {
-            JSONObject raw = loadRawAiConfigWithLegacyFallback(ownerId);
+            JSONObject raw = loadRawAiConfig(ownerId);
             if (raw == null) return "";
             String enc = raw.optString("api_key_encrypted", "");
             String iv = raw.optString("api_key_iv", "");
@@ -1301,76 +1257,18 @@ public final class AiAppAssistantEngine {
 
     @NonNull
     private SecretKey getOrCreateMasterKey() throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER);
-                ks.load(null);
-                if (ks.containsAlias(KEYSTORE_ALIAS)) {
-                    KeyStore.Entry entry = ks.getEntry(KEYSTORE_ALIAS, null);
-                    if (entry instanceof KeyStore.SecretKeyEntry) {
-                        return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
-                    }
-                }
-                KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE_PROVIDER);
-                kg.init(new KeyGenParameterSpec.Builder(
-                    KEYSTORE_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build());
-                return kg.generateKey();
-            } catch (Throwable ignored) {
-            }
-        }
-
         File keyDir = mPrivateKeyDir != null ? mPrivateKeyDir : new File(System.getProperty("java.io.tmpdir"), "apkbuilder_ai_keys");
-        if (!keyDir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            keyDir.mkdirs();
-        }
-        File keyFile = new File(keyDir, ".ai_master.key");
-        if (keyFile.isFile() && keyFile.length() == 32) {
-            return new SecretKeySpec(ApkBuilderUtils.readFileBytes(keyFile), "AES");
-        }
-        byte[] rawKey = new byte[32];
-        new SecureRandom().nextBytes(rawKey);
-        try (FileOutputStream fos = new FileOutputStream(keyFile)) {
-            fos.write(rawKey);
-            fos.flush();
-        }
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setReadable(false, false);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setReadable(true, true);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setWritable(false, false);
-        //noinspection ResultOfMethodCallIgnored
-        keyFile.setWritable(true, true);
-        return new SecretKeySpec(rawKey, "AES");
+        return ApkBuilderUtils.getOrCreateAesMasterKey(KEYSTORE_ALIAS, keyDir, ".ai_master.key");
     }
 
     @NonNull
     private String[] encryptSecret(@NonNull String raw) throws Exception {
-        SecretKey key = getOrCreateMasterKey();
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        byte[] iv = cipher.getIV();
-        byte[] encrypted = cipher.doFinal(raw.getBytes(StandardCharsets.UTF_8));
-        return new String[]{
-            Base64.encodeToString(encrypted, Base64.NO_WRAP),
-            Base64.encodeToString(iv, Base64.NO_WRAP)
-        };
+        return ApkBuilderUtils.encryptAesGcm(getOrCreateMasterKey(), raw);
     }
 
     @NonNull
     private String decryptSecret(@NonNull String cipherB64, @NonNull String ivB64) throws Exception {
-        SecretKey key = getOrCreateMasterKey();
-        byte[] iv = Base64.decode(ivB64, Base64.DEFAULT);
-        byte[] encrypted = Base64.decode(cipherB64, Base64.DEFAULT);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+        return ApkBuilderUtils.decryptAesGcm(getOrCreateMasterKey(), cipherB64, ivB64);
     }
 
     @NonNull
@@ -1392,7 +1290,7 @@ public final class AiAppAssistantEngine {
 
     @NonNull
     private static String extractProviderError(@NonNull HttpResponse resp, @NonNull String providerName, @Nullable String apiKey) {
-        JSONObject j = parseJsonObjectSafe(resp.body);
+        JSONObject j = ApkBuilderUtils.parseJsonObjectSafe(resp.body);
         String msg = "";
         JSONObject errObj = j.optJSONObject("error");
         if (errObj != null) msg = errObj.optString("message", "");
@@ -1412,15 +1310,7 @@ public final class AiAppAssistantEngine {
         return u;
     }
 
-    @NonNull
-    private static JSONObject parseJsonObjectSafe(@Nullable String raw) {
-        return ApkBuilderUtils.parseJsonObjectSafe(raw);
-    }
 
-    @NonNull
-    private static JSONArray parseJsonArraySafe(@Nullable String raw) {
-        return ApkBuilderUtils.parseJsonArraySafe(raw);
-    }
 
     public static final class DefaultAiHttpClient implements AiHttpClient {
         @NonNull

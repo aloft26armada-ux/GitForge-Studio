@@ -437,27 +437,13 @@ public final class ApkQualityAndAlignmentAnalyzer {
         Map<String, Long> offsets = new HashMap<>();
         try (RandomAccessFile raf = new RandomAccessFile(zipFile, "r")) {
             long fileLen = raf.length();
-            if (fileLen < 22) return offsets;
-            int searchLen = (int) Math.min(fileLen, 65557L);
-            byte[] tail = new byte[searchLen];
-            raf.seek(fileLen - searchLen);
-            raf.readFully(tail);
-
-            int eocdPos = -1;
-            for (int i = searchLen - 22; i >= 0; i--) {
-                if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
-                    eocdPos = i;
-                    break;
-                }
-            }
-            if (eocdPos < 0) return offsets;
-            ByteBuffer eocd = ByteBuffer.wrap(tail, eocdPos, 22).order(ByteOrder.LITTLE_ENDIAN);
-            int totalEntries = eocd.getShort(10) & 0xffff;
-            long cdSize = eocd.getInt(12) & 0xffffffffL;
-            long cdOffset = eocd.getInt(16) & 0xffffffffL;
-            if (cdOffset < 0 || cdOffset + cdSize > fileLen || cdSize > 16L * 1024L * 1024L) {
+            ApkBuilderUtils.ZipCentralDirInfo cdInfo = ApkBuilderUtils.findZipCentralDirectory(raf);
+            if (cdInfo == null || cdInfo.cdSize > 16L * 1024L * 1024L) {
                 return offsets;
             }
+            int totalEntries = cdInfo.totalEntries;
+            long cdSize = cdInfo.cdSize;
+            long cdOffset = cdInfo.cdOffset;
 
             byte[] cd = new byte[(int) cdSize];
             raf.seek(cdOffset);

@@ -15,12 +15,10 @@ import com.termux.shared.termux.TermuxConstants;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -304,10 +302,10 @@ public final class ApkSigningAndAnalyzerManager {
         env.put("APKBUILDER_KS_PASS", storePassword);
         env.put("APKBUILDER_KEY_PASS", effectiveKeyPass);
         Process p = pb.start();
-        String output = readProcessOutput(p);
+        String output = ApkBuilderUtils.readProcessOutput(p);
         int exit = p.waitFor();
         if (exit != 0 || !ksFile.isFile()) {
-            throw new IOException("keytool failed (exit " + exit + "): " + redactSecrets(output, storePassword, effectiveKeyPass));
+            throw new IOException("keytool failed (exit " + exit + "): " + ApkBuilderUtils.redactSecrets(output, storePassword, effectiveKeyPass));
         }
 
         File credFile = new File(projectKeyDir, id + ".cred");
@@ -811,8 +809,8 @@ public final class ApkSigningAndAnalyzerManager {
             pb.environment().put("APKBUILDER_KS_PASS", storePass);
             pb.environment().put("APKBUILDER_KEY_PASS", keyPass);
             Process p = pb.start();
-            String out = readProcessOutput(p);
-            if (p.waitFor() != 0) throw new IOException("AAB signing failed: " + redactSecrets(out, storePass, keyPass));
+            String out = ApkBuilderUtils.readProcessOutput(p);
+            if (p.waitFor() != 0) throw new IOException("AAB signing failed: " + ApkBuilderUtils.redactSecrets(out, storePass, keyPass));
             return unsignedArtifact;
         }
 
@@ -826,14 +824,14 @@ public final class ApkSigningAndAnalyzerManager {
                 unsignedArtifact.getAbsolutePath(), aligned.getAbsolutePath());
             zpb16.redirectErrorStream(true);
             Process zp16 = zpb16.start();
-            String zout = readProcessOutput(zp16);
+            String zout = ApkBuilderUtils.readProcessOutput(zp16);
             int zrc = zp16.waitFor();
             if (zrc != 0 || !aligned.isFile() || aligned.length() == 0) {
                 ProcessBuilder zpb = new ProcessBuilder(zipalignBin, "-f", "-p", "4",
                     unsignedArtifact.getAbsolutePath(), aligned.getAbsolutePath());
                 zpb.redirectErrorStream(true);
                 Process zp = zpb.start();
-                zout = readProcessOutput(zp);
+                zout = ApkBuilderUtils.readProcessOutput(zp);
                 zrc = zp.waitFor();
             }
             if (zrc != 0 || !aligned.isFile()) throw new IOException("zipalign failed: " + zout);
@@ -854,15 +852,15 @@ public final class ApkSigningAndAnalyzerManager {
             spb.environment().put("APKBUILDER_KS_PASS", storePass);
             spb.environment().put("APKBUILDER_KEY_PASS", keyPass);
             Process sp = spb.start();
-            String sout = readProcessOutput(sp);
+            String sout = ApkBuilderUtils.readProcessOutput(sp);
             if (sp.waitFor() != 0 || !signed.isFile()) {
-                throw new IOException("apksigner sign failed: " + redactSecrets(sout, storePass, keyPass));
+                throw new IOException("apksigner sign failed: " + ApkBuilderUtils.redactSecrets(sout, storePass, keyPass));
             }
 
             ProcessBuilder vpb = new ProcessBuilder(apksignerBin, "verify", signed.getAbsolutePath());
             vpb.redirectErrorStream(true);
             Process vp = vpb.start();
-            String vout = readProcessOutput(vp);
+            String vout = ApkBuilderUtils.readProcessOutput(vp);
             if (vp.waitFor() != 0) {
                 throw new IOException("apksigner verify failed on signed release APK: " + vout.trim());
             }
@@ -976,30 +974,13 @@ public final class ApkSigningAndAnalyzerManager {
         if (!apkFile.isFile() || apkFile.length() < 32L) return false;
         // 1. Check APK Signature Scheme v2/v3 magic directly before Central Directory
         try (RandomAccessFile raf = new RandomAccessFile(apkFile, "r")) {
-            long fileLen = raf.length();
-            int searchLen = (int) Math.min(fileLen, 65557L);
-            byte[] tail = new byte[searchLen];
-            raf.seek(fileLen - searchLen);
-            raf.readFully(tail);
-            int eocdPos = -1;
-            for (int i = searchLen - 22; i >= 0; i--) {
-                if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
-                    eocdPos = i;
-                    break;
-                }
-            }
-            if (eocdPos >= 0) {
-                long cdOffset = ((tail[eocdPos + 16] & 0xffL))
-                    | ((tail[eocdPos + 17] & 0xffL) << 8)
-                    | ((tail[eocdPos + 18] & 0xffL) << 16)
-                    | ((tail[eocdPos + 19] & 0xffL) << 24);
-                if (cdOffset >= 24L && cdOffset <= fileLen) {
-                    byte[] magic = new byte[16];
-                    raf.seek(cdOffset - 16L);
-                    raf.readFully(magic);
-                    if ("APK Sig Block 42".equals(new String(magic, StandardCharsets.US_ASCII))) {
-                        return true;
-                    }
+            ApkBuilderUtils.ZipCentralDirInfo cdInfo = ApkBuilderUtils.findZipCentralDirectory(raf);
+            if (cdInfo != null && cdInfo.cdOffset >= 24L) {
+                byte[] magic = new byte[16];
+                raf.seek(cdInfo.cdOffset - 16L);
+                raf.readFully(magic);
+                if ("APK Sig Block 42".equals(new String(magic, StandardCharsets.US_ASCII))) {
+                    return true;
                 }
             }
         } catch (Exception ignored) {
@@ -1024,20 +1005,7 @@ public final class ApkSigningAndAnalyzerManager {
         return resolved != null ? resolved : toolName;
     }
 
-    @NonNull
-    private static String readProcessOutput(@NonNull Process p) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line).append('\n');
-        }
-        return sb.toString();
-    }
 
-    @NonNull
-    private static String redactSecrets(@NonNull String text, String... secrets) {
-        return ApkBuilderUtils.redactSecrets(text, secrets);
-    }
 
     @NonNull private static String sanitize(@NonNull String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }
     @NonNull private static String sanitizeDn(@NonNull String s) {
