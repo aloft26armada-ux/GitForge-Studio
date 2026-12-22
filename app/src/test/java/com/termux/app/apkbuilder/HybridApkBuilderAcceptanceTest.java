@@ -2338,10 +2338,11 @@ public class HybridApkBuilderAcceptanceTest {
         assertTrue(dbgArgs.contains("--build-cache"));
         assertTrue(dbgArgs.contains("--configuration-cache"));
         assertTrue(dbgArgs.contains("-Dorg.gradle.vfs.watch=true"));
-        assertTrue(dbgArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
         assertTrue(dbgArgs.contains("-Pandroid.injected.testOnly=false"));
         assertFalse("Must NEVER pass -Pandroid.injected.build.api (triggers android:testOnly=true)",
             dbgArgs.contains("-Pandroid.injected.build.api=34"));
+        assertFalse("Must NEVER pass -Pandroid.injected.build.abi (triggers IDE-mode packaging)",
+            dbgArgs.contains("-Pandroid.injected.build.abi=arm64-v8a"));
         assertTrue(dbgArgs.contains("-Pandroid.aapt2FromMavenOverride=/usr/bin/aapt2"));
 
         // 2. Verify Release builds NEVER inject Debug device ABI/API filters
@@ -3142,6 +3143,8 @@ public class HybridApkBuilderAcceptanceTest {
         for (String a : dbgArgs) {
             assertFalse("IDE build.api property causes INSTALL_FAILED_TEST_ONLY: " + a,
                 a.startsWith("-Pandroid.injected.build.api"));
+            assertFalse("IDE build.abi property triggers IDE-only packaging: " + a,
+                a.startsWith("-Pandroid.injected.build.abi"));
         }
 
         // 2. findNewestArtifact prefers signed APK over -unsigned.apk and skips -androidTest.apk

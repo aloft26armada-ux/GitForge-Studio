@@ -207,15 +207,12 @@ public final class TurboBuildAccelerator {
             args.add("--offline");
         }
 
-        // Debug-only ABI filter & explicit non-testOnly guarantee:
-        // NEVER pass -Pandroid.injected.build.api because AGP marks IDE API-injected builds
-        // as android:testOnly="true", which Android's Package Installer rejects with
-        // "App not installed as package appears to be invalid".
+        // Explicit non-testOnly guarantee for installable Debug APKs.
+        // NEVER inject IDE-only flags (-Pandroid.injected.build.api or -Pandroid.injected.build.abi),
+        // which trigger AGP IDE-mode packaging (android:testOnly="true" / intermediates/apk redirects)
+        // and cause Android Package Installer to reject APKs with "package appears to be invalid".
         if ("debug".equalsIgnoreCase(buildType) && "apk".equalsIgnoreCase(outputFormat)) {
             args.add("-Pandroid.injected.testOnly=false");
-            if (cfg.debugDeviceFilter && deviceAbi != null && !deviceAbi.trim().isEmpty()) {
-                args.add("-Pandroid.injected.build.abi=" + deviceAbi.trim());
-            }
         }
 
         if (termuxAapt2Path != null && !termuxAapt2Path.trim().isEmpty()) {

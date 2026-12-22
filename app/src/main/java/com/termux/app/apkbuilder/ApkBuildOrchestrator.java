@@ -538,7 +538,7 @@ public final class ApkBuildOrchestrator {
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.ANALYZING_REQUIREMENTS, "ANALYZING",
                 "Inspecting Gradle, AGP, JDK, Android SDK, native tools, and project dependencies");
-            sink.log("PIPELINE", "Analyzing project: " + project.optString("name"));
+            sink.log("PIPELINE", "Analyzing project: " + project.optString("name") + " (GitForge Engine: fix90)");
 
             checkCancelled(ctrl);
             transitionState(ctrl, BuildPipelineState.GENERATING_MANIFEST, "GENERATING_MANIFEST",
@@ -1074,24 +1074,33 @@ public final class ApkBuildOrchestrator {
             String ext = "aab".equalsIgnoreCase(outputFormat) ? ".aab" : ".apk";
             File newest = null;
 
-            // 1. Official AGP 7/8+ IDE redirect locator (finds APKs in app/build/intermediates/apk/debug/
-            //    when -Pandroid.injected.build.abi & -Pandroid.injected.build.api are active!)
-            if ("apk".equalsIgnoreCase(outputFormat)) {
-                File redirected = TurboBuildAccelerator.resolveAgpRedirectedApk(projectDir, buildType);
-                if (redirected != null && redirected.isFile() && redirected.length() > 0) {
-                    newest = redirected;
-                    logSink.log("TURBO", "Located built APK via AGP output metadata: " + redirected.getAbsolutePath());
+            File primaryOutputDir = new File(projectDir, "aab".equalsIgnoreCase(outputFormat)
+                ? "app/build/outputs/bundle" : "app/build/outputs/apk");
+
+            // 1. Scan standard outputs/ FIRST for freshly built installable APK/AAB (never pick stale intermediates!)
+            String[] primaryScanDirs = "aab".equalsIgnoreCase(outputFormat)
+                ? new String[]{"app/build/outputs/bundle", "build/outputs/bundle"}
+                : new String[]{"app/build/outputs/apk", "build/outputs/apk"};
+            for (String rel : primaryScanDirs) {
+                File cand = findNewestArtifact(new File(projectDir, rel), ext, compileStartMs);
+                if (cand != null && (newest == null || cand.lastModified() > newest.lastModified())) {
+                    newest = cand;
                 }
             }
 
-            // 2. Scan standard outputs/ AND intermediates/apk/ directories for newly written artifacts
-            File primaryOutputDir = new File(projectDir, "aab".equalsIgnoreCase(outputFormat)
-                ? "app/build/outputs/bundle" : "app/build/outputs/apk");
-            if (newest == null) {
-                String[] scanDirs = "aab".equalsIgnoreCase(outputFormat)
-                    ? new String[]{"app/build/outputs/bundle", "build/outputs/bundle"}
-                    : new String[]{"app/build/outputs/apk", "app/build/intermediates/apk", "build/outputs/apk", "build/intermediates/apk"};
-                for (String rel : scanDirs) {
+            // 2. Check AGP output-metadata / redirect ONLY if freshly written in this build
+            if (newest == null && "apk".equalsIgnoreCase(outputFormat)) {
+                File redirected = TurboBuildAccelerator.resolveAgpRedirectedApk(projectDir, buildType);
+                if (redirected != null && redirected.isFile() && redirected.length() > 0
+                        && redirected.lastModified() >= compileStartMs) {
+                    newest = redirected;
+                    logSink.log("TURBO", "Located freshly built APK via AGP output metadata: " + redirected.getAbsolutePath());
+                }
+            }
+
+            // 3. Fallback scan of intermediates/apk only for freshly written files
+            if (newest == null && "apk".equalsIgnoreCase(outputFormat)) {
+                for (String rel : new String[]{"app/build/intermediates/apk", "build/intermediates/apk"}) {
                     File cand = findNewestArtifact(new File(projectDir, rel), ext, compileStartMs);
                     if (cand != null && (newest == null || cand.lastModified() > newest.lastModified())) {
                         newest = cand;
