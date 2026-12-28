@@ -290,6 +290,7 @@ public class HybridApkBuilderAcceptanceTest {
         AtomicBoolean usedOfflineFlag = new AtomicBoolean(false);
         ResourceDownloaderAndProvisioner offlineProv = new ResourceDownloaderAndProvisioner(mDb, mCache, disconnected, 0);
         ApkBuildOrchestrator offlineOrch = new ApkBuildOrchestrator(mCtx, mDb, mCache, offlineProv, mSigning, createMockGradleBackend(usedOfflineFlag, null));
+        offlineOrch.setTurboAssetHotRepackage(false);
 
         JSONObject offlineJob = offlineOrch.runBuildSynchronously(ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID, proj.getString("id"), "debug", "apk");
         assertEquals("SUCCESS", offlineJob.getString("status"));
@@ -2097,6 +2098,9 @@ public class HybridApkBuilderAcceptanceTest {
         final AtomicInteger llmTurn = new AtomicInteger(0);
         final java.util.List<String> executedShellCmds = new java.util.ArrayList<>();
         AiAppAssistantEngine.AiHttpClient mockLlm = (method, url, headers, body) -> {
+            if ("GET".equalsIgnoreCase(method)) {
+                return new AiAppAssistantEngine.HttpResponse(200, "{\"data\":[]}", java.util.Collections.emptyMap());
+            }
             int step = llmTurn.incrementAndGet();
             String replyJson;
             if (step == 1) {
@@ -2242,7 +2246,7 @@ public class HybridApkBuilderAcceptanceTest {
         // Must NEVER use unescaped pgrep -f 'com.termux.x11.CmdEntryPoint' that matches sh -c itself
         assertFalse(launch.contains("pgrep -f 'com.termux.x11.CmdEntryPoint'"));
         assertFalse(launch.contains("pgrep -f 'virgl_test_server_android'"));
-        assertTrue(launch.contains("pgrep -f '[a]pp_process.*[C]mdEntryPoint'"));
+        assertTrue(launch.contains("pgrep -f '[a]pp_process.*[C]mdEntryPoint|[t]ermux-x11'"));
         assertTrue(launch.contains("pgrep -f '[v]irgl_test_server_android'"));
         // Must resolve XKB_CONFIG_ROOT, wait for real X0 socket, run preflight check, and log errors
         assertTrue(launch.contains("XKB_CONFIG_ROOT"));
@@ -2516,6 +2520,9 @@ public class HybridApkBuilderAcceptanceTest {
 
         final AtomicInteger llmTurn = new AtomicInteger(0);
         AiAppAssistantEngine.AiHttpClient mockLlm = (method, url, headers, body) -> {
+            if ("GET".equalsIgnoreCase(method)) {
+                return new AiAppAssistantEngine.HttpResponse(200, "{\"data\":[]}", java.util.Collections.emptyMap());
+            }
             int step = llmTurn.incrementAndGet();
             String replyJson;
             if (step == 1) {
@@ -3108,7 +3115,7 @@ public class HybridApkBuilderAcceptanceTest {
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
             zos.putNextEntry(new ZipEntry("gradle-9.0.0/bin/gradle"));
             byte[] payload = new byte[2048];
-            java.util.Arrays.fill(payload, (byte) '#');
+            new java.util.Random(42L).nextBytes(payload);
             zos.write(payload);
             zos.closeEntry();
         }

@@ -1783,7 +1783,9 @@ public final class ApkBuildOrchestrator {
                                 if (pyBins != null) {
                                     Arrays.sort(pyBins, Comparator.comparing(File::getName));
                                     for (File pyBin : pyBins) {
-                                        if (!pyBin.isFile() || !pyBin.getName().startsWith("python") || !isX86_64Elf(pyBin)) continue;
+                                        String pyName = pyBin.getName();
+                                        if (!pyBin.isFile() || !pyName.startsWith("python")
+                                                || pyName.endsWith(".x86_64.bak") || !isX86_64Elf(pyBin)) continue;
                                         try {
                                             if (bridgeArm64NdkBinaryWithArgs(pyBin, nativePy, shPath, null)) {
                                                 bridgedCount++;

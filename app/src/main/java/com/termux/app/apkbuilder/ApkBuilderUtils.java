@@ -340,7 +340,7 @@ public final class ApkBuilderUtils {
             }
         }
         if (eocdPos < 0) return null;
-        ByteBuffer eocd = ByteBuffer.wrap(tail, eocdPos, 22).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer eocd = ByteBuffer.wrap(tail, eocdPos, 22).slice().order(ByteOrder.LITTLE_ENDIAN);
         int totalEntries = eocd.getShort(10) & 0xffff;
         long cdSize = eocd.getInt(12) & 0xffffffffL;
         long cdOffset = eocd.getInt(16) & 0xffffffffL;
