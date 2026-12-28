@@ -2614,7 +2614,9 @@ public class HybridApkBuilderAcceptanceTest {
         };
         AiAppAssistantEngine aiBudget = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, loopingLlm);
         AiAgentOrchestrator orchBudget = new AiAgentOrchestrator(mCtx, mDb, mProjects, aiBudget, mockShell, mockDl);
+        JSONObject freshBudgetSess = orchBudget.resetSession(owner, null, projId);
         JSONObject budgetSess = orchBudget.runUserTurnSynchronously(owner, new JSONObject()
+            .put("session_id", freshBudgetSess.getString("session_id"))
             .put("project_id", projId)
             .put("message", "Test token budget")
             .put("max_steps", 10)
