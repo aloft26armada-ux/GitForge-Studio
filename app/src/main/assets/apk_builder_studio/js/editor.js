@@ -141,10 +141,9 @@ function renderFolderNodeHtml(node, forceExpand) {
     if (child.type === "dir") {
       const expanded = forceExpand || State.ideExpandedDirs.has(child.path);
       const count = countTreeFiles(child);
-      const encodedPath = encodeURIComponent(child.path);
       return `
         <div class="tree-folder-group">
-          <div class="tree-row tree-folder-row" data-folder-path="${esc(encodedPath)}" onclick="toggleIdeFolder(decodeURIComponent(this.dataset.folderPath))">
+          <div class="tree-row tree-folder-row" data-action="toggle-ide-folder" data-folder-path="${esc(child.path)}">
             <span class="tree-chevron">${expanded ? "▾" : "▸"}</span>
             <span class="tree-icon">${expanded ? "📂" : "📁"}</span>
             <span class="tree-name">${esc(child.name)}</span>
@@ -157,9 +156,8 @@ function renderFolderNodeHtml(node, forceExpand) {
     }
     const active = child.path === State.activeFilePath;
     const meta = ideFileIconAndTag(child.name);
-    const encodedPath = encodeURIComponent(child.path);
     return `
-      <div class="tree-row tree-file-row ${active ? "active" : ""}" data-file-path="${esc(encodedPath)}" title="${esc(child.path)}" onclick="openIdeFile(decodeURIComponent(this.dataset.filePath), true)">
+      <div class="tree-row tree-file-row ${active ? "active" : ""}" data-action="open-ide-file" data-file-path="${esc(child.path)}" data-focus-tab="true" title="${esc(child.path)}">
         <span class="tree-chevron"></span>
         <span class="tree-icon">${meta.icon}</span>
         <span class="tree-name">${esc(child.name)}</span>
@@ -485,10 +483,10 @@ function renderIdeTabBar() {
   bar.innerHTML = State.ideTabs.map(t => {
     const baseName = t.path.includes("/") ? t.path.split("/").pop() : t.path;
     const isActive = t.path === State.activeFilePath;
-    return `<div class="ide-tab mono ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive}" title="${esc(t.path)}" data-tab-path="${esc(t.path)}" onclick="switchIdeTab(this.dataset.tabPath)">
+    return `<div class="ide-tab mono ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive}" title="${esc(t.path)}" data-action="switch-ide-tab" data-tab-path="${esc(t.path)}">
       <span>${esc(baseName)}</span>
       ${t.dirty ? `<span class="ide-tab-dirty" title="Unsaved changes">•</span>` : ""}
-      <button type="button" class="ide-tab-close" title="Close tab" data-close-path="${esc(t.path)}" onclick="event.stopPropagation(); closeIdeTab(this.dataset.closePath)">×</button>
+      <button type="button" class="ide-tab-close" title="Close tab" data-action="close-ide-tab" data-close-path="${esc(t.path)}">×</button>
     </div>`;
   }).join("");
 }

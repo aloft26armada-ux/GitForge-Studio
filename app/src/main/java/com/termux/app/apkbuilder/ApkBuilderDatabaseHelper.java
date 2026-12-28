@@ -148,7 +148,7 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
             "project_id TEXT NOT NULL DEFAULT '', " +
             "title TEXT NOT NULL DEFAULT 'New AI Session', " +
             "status TEXT NOT NULL DEFAULT 'IDLE', " +
-            "auto_approve INTEGER NOT NULL DEFAULT 1, " +
+            "auto_approve INTEGER NOT NULL DEFAULT 0, " +
             "timeline_json TEXT NOT NULL DEFAULT '[]', " +
             "llm_history_json TEXT NOT NULL DEFAULT '[]', " +
             "total_steps INTEGER NOT NULL DEFAULT 0, " +
@@ -963,7 +963,7 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
         cv.put("project_id", s.optString("project_id", ""));
         cv.put("title", s.optString("title", "New AI Session"));
         cv.put("status", s.optString("status", "IDLE"));
-        cv.put("auto_approve", s.optBoolean("auto_approve", true) ? 1 : 0);
+        cv.put("auto_approve", s.optBoolean("auto_approve", false) ? 1 : 0);
         cv.put("timeline_json", s.optString("timeline_json", "[]"));
         cv.put("llm_history_json", s.optString("llm_history_json", "[]"));
         cv.put("total_steps", s.optInt("total_steps", 0));

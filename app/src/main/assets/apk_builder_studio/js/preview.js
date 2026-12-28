@@ -179,7 +179,7 @@ function renderLpInspectorTree(nodes) {
     const padPx = Math.min(48, (n.depth || 0) * 10);
     const idTag = n.id ? `<span style="color:var(--accent)">${esc(n.id)}</span>` : "";
     const clk = n.has_click_listener ? " 👆" : "";
-    return `<div class="lp-tree-node mono" style="padding-left:${8 + padPx}px" onclick="selectInspectedViewIndex(${idx})">
+    return `<div class="lp-tree-node mono" style="padding-left:${8 + padPx}px" data-action="select-inspected-view" data-view-idx="${idx}">
       <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.simple_name || "View")} ${idTag}${clk}</span>
       <span class="muted">${n.width || 0}×${n.height || 0}</span>
     </div>`;
@@ -378,7 +378,7 @@ window.__onInlineSandboxState = (st) => {
             <div style="font-size:22px">🛡</div>
             <div style="font-weight:700;margin-top:4px">${esc(st.activity || "App")}</div>
             <div class="muted" style="font-size:11.5px;margin-top:6px">Runs safely inside an isolated Android sandbox process so GitForge Studio stays responsive.</div>
-            <button type="button" class="lp-node-btn" style="margin-top:12px;width:100%" onclick="toggleInlineSandboxFullscreen()">⛶ Launch Isolated Full Screen</button>
+            <button type="button" class="lp-node-btn" style="margin-top:12px;width:100%" data-action="toggle-inline-fullscreen">⛶ Launch Isolated Full Screen</button>
           </div>
         </div>`;
     }
@@ -631,7 +631,7 @@ function renderLivePreviewViewport(forceRemount = false) {
     const name = key.slice(7);
     const lay = (r.layouts || []).find(l => l.name === name);
     if (lay && lay.tree) {
-      const banner = `<div style="padding:8px 10px;background:rgba(251,191,36,0.12);border-bottom:1px solid var(--amber);display:flex;align-items:center;justify-content:space-between;gap:6px"><span style="font-size:11px">Pre-build 9:16 snapshot — build once to auto-run live</span><button type="button" class="btn btn-primary btn-xs" onclick="triggerLivePreviewBuildAndReload(true)">⚡ Build</button></div>`;
+      const banner = `<div style="padding:8px 10px;background:rgba(251,191,36,0.12);border-bottom:1px solid var(--amber);display:flex;align-items:center;justify-content:space-between;gap:6px"><span style="font-size:11px">Pre-build 9:16 snapshot — build once to auto-run live</span><button type="button" class="btn btn-primary btn-xs" data-action="lp-build-reload" data-force="true">⚡ Build</button></div>`;
       vp.innerHTML = banner + renderAndroidViewNodeHtml(lay.tree, 0);
       return;
     }
@@ -645,7 +645,7 @@ function renderLivePreviewViewport(forceRemount = false) {
           <div style="font-size:24px">🎨</div>
           <div style="font-weight:700;margin-top:4px">Jetpack Compose Android App</div>
           <div class="mt-8" style="display:flex;flex-wrap:wrap;justify-content:center">${screens}</div>
-          <button type="button" class="lp-node-btn" style="margin-top:14px;width:100%" onclick="triggerLivePreviewBuildAndReload(true)">⚡ Build Once to Auto-Load Live App</button>
+          <button type="button" class="lp-node-btn" style="margin-top:14px;width:100%" data-action="lp-build-reload" data-force="true">⚡ Build Once to Auto-Load Live App</button>
           <div class="muted" style="font-size:11px;margin-top:8px">After building, your Compose app automatically loads live inside this 9:16 frame without installing.</div>
         </div>
       </div>`;
@@ -709,7 +709,7 @@ function renderAndroidViewNodeHtml(node, depth) {
   if (tag.includes("Switch") || tag.includes("CheckBox") || tag.includes("RadioButton")) {
     const inpType = tag.includes("RadioButton") ? "radio" : "checkbox";
     const lbl = text || node.id || tag;
-    return `<label class="lp-node-toggle"${styleAttr}><input type="${inpType}" data-lbl="${esc(lbl)}" onchange="logLivePreviewEvent('Toggled ' + this.dataset.lbl + ': ' + this.checked)" /><span>${esc(lbl)}</span></label>`;
+    return `<label class="lp-node-toggle"${styleAttr}><input type="${inpType}" data-change-action="lp-toggle" data-lbl="${esc(lbl)}" /><span>${esc(lbl)}</span></label>`;
   }
   if (tag.includes("ProgressBar")) {
     const pct = Math.max(0, Math.min(100, Number(attrs.progress || 65)));
@@ -717,15 +717,15 @@ function renderAndroidViewNodeHtml(node, depth) {
   }
   if (tag.includes("EditText") || tag.includes("TextInput")) {
     const isPwd = String(attrs.inputType || "").toLowerCase().includes("password");
-    return `<input class="lp-node-input" type="${isPwd ? "password" : "text"}" placeholder="${esc(hint || text || "Enter text...")}" data-node-id="${esc(node.id || "field")}" onchange="logLivePreviewEvent('Input #' + this.dataset.nodeId + ' updated')" />`;
+    return `<input class="lp-node-input" type="${isPwd ? "password" : "text"}" placeholder="${esc(hint || text || "Enter text...")}" data-change-action="lp-input" data-node-id="${esc(node.id || "field")}" />`;
   }
   if (tag.includes("Button")) {
     const lbl = text || node.id || "Button";
-    return `<button type="button" class="lp-node-btn"${styleAttr} data-lbl="${esc(lbl)}" onclick="logLivePreviewEvent('Button clicked: ' + this.dataset.lbl); toast('App: ' + this.dataset.lbl)">${esc(lbl)}</button>`;
+    return `<button type="button" class="lp-node-btn"${styleAttr} data-action="lp-node-btn" data-lbl="${esc(lbl)}">${esc(lbl)}</button>`;
   }
   if (tag.includes("TabLayout")) {
     const labels = (text || "Tab 1 | Tab 2 | Tab 3").split("|").map(s => s.trim()).filter(Boolean);
-    return `<div class="lp-node-tabs">${labels.map((l, idx) => `<button type="button" class="lp-node-tab ${idx === 0 ? "active" : ""}" onclick="this.parentElement.querySelectorAll('.lp-node-tab').forEach(b=>b.classList.remove('active')); this.classList.add('active'); logLivePreviewEvent('Tab selected: ${esc(l)}')">${esc(l)}</button>`).join("")}</div>`;
+    return `<div class="lp-node-tabs">${labels.map((l, idx) => `<button type="button" class="lp-node-tab ${idx === 0 ? "active" : ""}" data-action="lp-node-tab" data-lbl="${esc(l)}">${esc(l)}</button>`).join("")}</div>`;
   }
   if (tag.includes("ImageView")) {
     return `<div class="lp-node-card" style="text-align:center"><span class="muted">🖼 ImageView (${esc(node.id || "image")})</span></div>`;
@@ -902,7 +902,7 @@ function renderLivePreviewCrashRecovery(analysis) {
   }
   if (rowEl) {
     rowEl.innerHTML = frames.slice(0, 4).map(f =>
-      `<button type="button" class="crash-frame-chip mono" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}" onclick="jumpToProjectFileLine(this.dataset.filePath, Number(this.dataset.line || 1))">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
+      `<button type="button" class="crash-frame-chip mono" data-action="jump-file-line" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
     ).join("");
   }
 }

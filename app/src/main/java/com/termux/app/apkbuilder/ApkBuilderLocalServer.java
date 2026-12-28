@@ -55,7 +55,7 @@ public final class ApkBuilderLocalServer {
     public static final int MAX_HEADER_COUNT = 128;
     public static final String STUDIO_CSP_HEADER =
         "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; " +
-        "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+        "script-src 'self'; style-src 'self' 'unsafe-inline'; " +
         "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' about:";
     public static final String DEFAULT_DARK_BG_HEX = "#323740";
     public static final String DEFAULT_LIGHT_BG_HEX = "#C7CED8";

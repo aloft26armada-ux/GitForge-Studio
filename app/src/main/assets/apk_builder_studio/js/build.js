@@ -308,7 +308,7 @@ function renderBuildErrorFrames(analysis) {
     if (frames.length) {
       row.style.display = "flex";
       row.innerHTML = frames.slice(0, 4).map(f =>
-        `<button type="button" class="crash-frame-chip mono" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}" onclick="jumpToProjectFileLine(this.dataset.filePath, Number(this.dataset.line || 1))">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
+        `<button type="button" class="crash-frame-chip mono" data-action="jump-file-line" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
       ).join("");
     } else {
       row.style.display = "none";
@@ -778,15 +778,15 @@ function renderBuildHistory() {
 
         <div class="build-history-actions">
           ${art ? `
-            <button type="button" class="btn btn-secondary btn-xs" data-art-id="${esc(art.id)}" data-art-type="${esc(artType)}" onclick="installNativeApk(this.dataset.artId, this.dataset.artType)" title="${isApk ? "Install APK on Android" : "AAB bundle — tap to download"}">📲 Install</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-action="install-artifact" data-art-id="${esc(art.id)}" data-art-type="${esc(artType)}" title="${isApk ? "Install APK on Android" : "AAB bundle — tap to download"}">📲 Install</button>
             <a class="btn btn-primary btn-xs" href="${esc(withAuthToken(`/api/artifacts/${art.id}/download`))}">⬇ Download</a>
-            <button type="button" class="btn btn-ghost btn-xs" data-art-id="${esc(art.id)}" data-art-name="${esc(fileName)}" onclick="renameExportArtifact(this.dataset.artId, this.dataset.artName)">✏️ Rename</button>
-            <button type="button" class="btn btn-danger btn-xs" data-art-id="${esc(art.id)}" data-art-name="${esc(fileName)}" data-build-id="${esc(b.id)}" onclick="deleteExportArtifact(this.dataset.artId, this.dataset.artName, this.dataset.buildId)">🗑 Delete</button>
-            <button type="button" class="btn btn-secondary btn-xs" onclick="analyzeHistoryArtifact('${esc(b.id)}', '${esc(art.id)}')" title="Inspect APK size breakdown &amp; 16 KB .so alignment">📊 Analyze</button>
-            <button type="button" class="btn btn-ghost btn-xs ${detailsOpen ? "active-toggle" : ""}" onclick="toggleHistoryArtifactDetails('${esc(b.id)}')">${detailsOpen ? "Hide Info" : "Info"}</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="rename-artifact" data-art-id="${esc(art.id)}" data-art-name="${esc(fileName)}">✏️ Rename</button>
+            <button type="button" class="btn btn-danger btn-xs" data-action="delete-artifact" data-art-id="${esc(art.id)}" data-art-name="${esc(fileName)}" data-build-id="${esc(b.id)}">🗑 Delete</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-action="analyze-artifact" data-build-id="${esc(b.id)}" data-art-id="${esc(art.id)}" title="Inspect APK size breakdown &amp; 16 KB .so alignment">📊 Analyze</button>
+            <button type="button" class="btn btn-ghost btn-xs ${detailsOpen ? "active-toggle" : ""}" data-action="toggle-history-details" data-build-id="${esc(b.id)}">${detailsOpen ? "Hide Info" : "Info"}</button>
           ` : ""}
-          <button type="button" class="btn btn-ghost btn-xs" onclick="viewBuildLogs('${esc(b.id)}', true)">Logs</button>
-          ${b.status === "FAILED" ? `<button type="button" class="btn btn-danger btn-xs" onclick="copyBuildFailureById('${esc(b.id)}', this)">📋 Copy Error</button>` : ""}
+          <button type="button" class="btn btn-ghost btn-xs" data-action="view-build-logs" data-build-id="${esc(b.id)}">Logs</button>
+          ${b.status === "FAILED" ? `<button type="button" class="btn btn-danger btn-xs" data-action="copy-build-failure" data-build-id="${esc(b.id)}">📋 Copy Error</button>` : ""}
         </div>
 
         ${art ? `

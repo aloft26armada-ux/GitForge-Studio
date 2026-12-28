@@ -57,12 +57,13 @@ import java.util.concurrent.atomic.AtomicReference;
  *      (`run_termux_command`: curl, wget, keytool, git, unzip, python, pkg, etc.), and verifies
  *      compilation via real Gradle tasks (`run_gradle_verify`).
  *   3. Streams every thought, tool call, colored diff, and terminal output live over SSE.
- *   4. Supports both Auto-Execute mode (default, zero friction) and Ask-Approval mode
- *      (pauses before mutating/shell tools for user Approve/Reject), plus per-turn atomic
+ *   4. Supports both Ask-Approval mode (safe default — pauses before mutating/shell/network
+ *      tools for user Approve/Reject) and opt-in Auto-Execute mode, plus per-turn atomic
  *      snapshot rollback and instant cancellation.
  */
 public final class AiAgentOrchestrator {
 
+    public static final boolean DEFAULT_AUTO_APPROVE = false;
     public static final int DEFAULT_MAX_STEPS_PER_TURN = 12;
     public static final int DEFAULT_MAX_TOKENS_PER_TURN = 60_000;
     private static final int MAX_LLM_HISTORY_TURNS = 28;
@@ -127,7 +128,7 @@ public final class AiAgentOrchestrator {
         volatile String title = "New AI Session";
         volatile String status = "IDLE"; // IDLE | RUNNING | AWAITING_APPROVAL
         volatile String statusMessage = "Ready";
-        volatile boolean autoApprove = true;
+        volatile boolean autoApprove = DEFAULT_AUTO_APPROVE;
         volatile int totalSteps = 0;
         volatile int totalToolCalls = 0;
         volatile long totalInputTokens = 0L;
@@ -309,7 +310,7 @@ public final class AiAgentOrchestrator {
         String message = body.optString("message", "").trim();
         String buildLog = body.optString("build_log", "").trim();
         String modelOverride = body.optString("model_id", "").trim();
-        boolean autoApprove = body.optBoolean("auto_approve", true);
+        boolean autoApprove = body.optBoolean("auto_approve", DEFAULT_AUTO_APPROVE);
         int reqMaxSteps = body.has("max_steps") ? Math.max(1, Math.min(30, body.optInt("max_steps", mDefaultMaxStepsPerTurn))) : mDefaultMaxStepsPerTurn;
         int reqMaxTokens = body.has("max_tokens")
             ? (body.optInt("max_tokens", mDefaultMaxTokensPerTurn) <= 0 ? 0 : Math.max(2000, Math.min(500_000, body.optInt("max_tokens", mDefaultMaxTokensPerTurn))))
@@ -369,7 +370,7 @@ public final class AiAgentOrchestrator {
         String message = body.optString("message", "").trim();
         String buildLog = body.optString("build_log", "").trim();
         String modelOverride = body.optString("model_id", "").trim();
-        boolean autoApprove = body.optBoolean("auto_approve", true);
+        boolean autoApprove = body.optBoolean("auto_approve", DEFAULT_AUTO_APPROVE);
         int reqMaxSteps = body.has("max_steps") ? Math.max(1, Math.min(30, body.optInt("max_steps", mDefaultMaxStepsPerTurn))) : mDefaultMaxStepsPerTurn;
         int reqMaxTokens = body.has("max_tokens")
             ? (body.optInt("max_tokens", mDefaultMaxTokensPerTurn) <= 0 ? 0 : Math.max(10, Math.min(500_000, body.optInt("max_tokens", mDefaultMaxTokensPerTurn))))
@@ -1672,7 +1673,7 @@ public final class AiAgentOrchestrator {
         long createdAt = row.optLong("created_at", System.currentTimeMillis());
         AgentSession s = new AgentSession(sid, owner, row.optString("project_id", ""), createdAt);
         s.title = row.optString("title", "New AI Session");
-        s.autoApprove = row.optBoolean("auto_approve", true);
+        s.autoApprove = row.optBoolean("auto_approve", DEFAULT_AUTO_APPROVE);
         s.totalSteps = row.optInt("total_steps", 0);
         s.totalToolCalls = row.optInt("total_tool_calls", 0);
         s.totalInputTokens = row.optLong("total_input_tokens", 0L);

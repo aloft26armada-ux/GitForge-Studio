@@ -618,11 +618,11 @@ function renderLocalGitStatus(st) {
         const badgeCls = f.badge === "D" ? "pill-red" : (f.badge === "A" || f.badge === "U" ? "pill-green" : "pill-amber");
         return `<div class="git-changed-row">
           <label class="toolbar-row" style="gap:6px;min-width:0;flex:1;cursor:pointer">
-            <input type="checkbox" ${checked ? "checked" : ""} data-git-chg="${esc(f.path)}" onchange="toggleGhFileStage(this.dataset.gitChg, this.checked)" />
+            <input type="checkbox" ${checked ? "checked" : ""} data-change-action="gh-stage-file" data-git-chg="${esc(f.path)}" />
             <span class="pill ${badgeCls} mono" style="font-size:10px;padding:1px 5px">${esc(f.badge)}</span>
             <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f.path)}">${esc(f.path)}</span>
           </label>
-          <button type="button" class="btn btn-ghost btn-xs" data-diff-path="${esc(f.path)}" onclick="openGhVisualDiff(this.dataset.diffPath)">👁 Diff</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="gh-visual-diff" data-diff-path="${esc(f.path)}">👁 Diff</button>
         </div>`;
       }).join("");
     }
@@ -759,7 +759,7 @@ function renderGhFilePicker() {
       return `
         <label class="gh-picker-row">
           <span class="gh-picker-left">
-            <input type="checkbox" ${allChecked ? "checked" : ""} data-gh-folder="${esc(e.path)}" onchange="toggleGhFolderStage(this.dataset.ghFolder, this.checked)" />
+            <input type="checkbox" ${allChecked ? "checked" : ""} data-change-action="gh-stage-folder" data-gh-folder="${esc(e.path)}" />
             <span class="gh-picker-path gh-picker-folder">📁 ${esc(e.path)}/</span>
           </span>
           <span class="muted mono">${stagedUnder}/${under.length}</span>
@@ -774,7 +774,7 @@ function renderGhFilePicker() {
     return `
       <label class="gh-picker-row">
         <span class="gh-picker-left">
-          <input type="checkbox" ${checked ? "checked" : ""} data-gh-file="${esc(e.path)}" onchange="toggleGhFileStage(this.dataset.ghFile, this.checked)" />
+          <input type="checkbox" ${checked ? "checked" : ""} data-change-action="gh-stage-file" data-gh-file="${esc(e.path)}" />
           <span class="gh-picker-path mono">📄 ${esc(e.path)}</span>
         </span>
         ${sizeBadge}
@@ -860,7 +860,7 @@ function updateGhStagedSummary() {
           <div class="mono" style="font-size:11.5px">${esc(it.path)}</div>
           <div class="toolbar-row">
             <span class="muted mono">${fmtBytes(it.size)}</span>
-            <button type="button" class="btn btn-ghost btn-xs" data-rm-path="${esc(it.path)}" onclick="toggleGhFileStage(this.dataset.rmPath, false); renderGhFilePicker();">✕</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="gh-unstage-file" data-rm-path="${esc(it.path)}">✕</button>
           </div>
         </div>`).join("") + (stagedArr.length > MAX_PREVIEW
           ? `<div class="muted" style="padding:6px 0">+ ${(stagedArr.length - MAX_PREVIEW).toLocaleString()} more staged file(s) ready to commit.</div>`

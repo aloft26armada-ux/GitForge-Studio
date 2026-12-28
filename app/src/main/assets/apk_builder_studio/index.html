@@ -122,19 +122,19 @@
                 <h2>Quick Actions</h2>
               </div>
               <div class="quick-grid">
-                <button class="quick-tile" onclick="UI.switchView('projects'); UI.openCreateProjectModal()">
+                <button class="quick-tile" data-action="new-project-modal">
                   <strong>+ New Android Project</strong>
                   <span>Kotlin / Java / Compose</span>
                 </button>
-                <button class="quick-tile" onclick="UI.switchView('preview')">
+                <button class="quick-tile" data-action="switch-view" data-target-view="preview">
                   <strong>Live Real App Preview</strong>
                   <span>Run natively &amp; live preview on device</span>
                 </button>
-                <button class="quick-tile" onclick="UI.switchView('build')">
+                <button class="quick-tile" data-action="switch-view" data-target-view="build">
                   <strong>Build Preparation & APK</strong>
                   <span>Auto-detect & global cache</span>
                 </button>
-                <button class="quick-tile" onclick="UI.switchView('ai')">
+                <button class="quick-tile" data-action="switch-view" data-target-view="ai">
                   <strong>AI App Generator</strong>
                   <span>Prompt to Android project</span>
                 </button>
@@ -144,7 +144,7 @@
             <div class="card">
               <div class="card-head">
                 <h2>Recent Builds</h2>
-                <button class="btn btn-ghost btn-xs" onclick="UI.switchView('build')">View All</button>
+                <button class="btn btn-ghost btn-xs" data-action="switch-view" data-target-view="build">View All</button>
               </div>
               <div id="dashRecentBuilds" class="list-stack"></div>
             </div>
@@ -1097,8 +1097,8 @@
             <div class="ai-cc-toolbar">
               <div class="toolbar-row" style="gap:6px">
                 <select id="aiAgentAutoApprove" class="select-input build-select" title="Choose whether AI executes tools automatically or asks approval first">
+                  <option value="false" selected>🛡 Ask Approval Before Edits/Shell</option>
                   <option value="true">⚡ Auto-Run Tools (Claude Code)</option>
-                  <option value="false">🛡 Ask Approval Before Edits/Shell</option>
                 </select>
                 <select id="aiAgentModelQuick" class="select-input build-select" aria-label="Quick Model Selector">
                   <option value="">Default configured model</option>
@@ -1125,7 +1125,7 @@
 
             <!-- Modular Android Skill Packs Strip (Auto-Routed or Tap to Pin up to 3) -->
             <div class="ai-skills-bar mt-8" id="aiSkillPacksBar" aria-label="Android Skill Packs">
-              <button type="button" class="ai-skill-chip active" data-skill-id="auto" onclick="toggleAiSkillPack('auto')">✨ Auto Skills</button>
+              <button type="button" class="ai-skill-chip active" data-action="toggle-ai-skill" data-skill-id="auto">✨ Auto Skills</button>
             </div>
 
             <!-- Collapsible Persistent Tool Audit Log Drawer -->
@@ -1444,7 +1444,7 @@
     <div class="modal-card">
       <div class="card-head">
         <h2>Create Android Project</h2>
-        <button class="icon-btn" onclick="UI.closeModal('createProjectModal')">✕</button>
+        <button class="icon-btn" data-action="close-modal" data-modal="createProjectModal">✕</button>
       </div>
       <div class="form-grid mt-12">
         <div><label>App Name</label><input id="npName" class="input" placeholder="My Shopping App" /></div>
@@ -1456,7 +1456,7 @@
         <div><label>Java Version</label><select id="npJava" class="select-input"><option value="17">JDK 17</option><option value="21">JDK 21</option></select></div>
       </div>
       <div class="toolbar-row mt-16" style="justify-content:flex-end">
-        <button class="btn btn-ghost" onclick="UI.closeModal('createProjectModal')">Cancel</button>
+        <button class="btn btn-ghost" data-action="close-modal" data-modal="createProjectModal">Cancel</button>
         <button class="btn btn-primary" id="btnConfirmCreateProject">Create Project</button>
       </div>
     </div>
@@ -1490,8 +1490,8 @@
 
     <div class="ai-float-controls">
       <select id="aiFloatAutoApprove" class="select-input build-select" title="Tool execution mode">
+        <option value="false" selected>🛡 Ask Approval</option>
         <option value="true">⚡ Auto-Run</option>
-        <option value="false">🛡 Ask Approval</option>
       </select>
       <select id="aiFloatModelQuick" class="select-input build-select" aria-label="Floating Model Override">
         <option value="">Default model</option>
@@ -1500,7 +1500,7 @@
       <button type="button" class="btn btn-ghost btn-xs" id="btnAiFloatNewChat">+ New</button>
     </div>
     <div class="ai-skills-bar ai-float-skills-bar" id="aiFloatSkillPacksBar" aria-label="Floating Android Skill Packs">
-      <button type="button" class="ai-skill-chip active" data-skill-id="auto" onclick="toggleAiSkillPack('auto')">✨ Auto</button>
+      <button type="button" class="ai-skill-chip active" data-action="toggle-ai-skill" data-skill-id="auto">✨ Auto</button>
     </div>
 
     <!-- Live Synchronized Conversation & Tool Execution Stream -->

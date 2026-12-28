@@ -49,9 +49,9 @@ function renderResourceTable() {
       <td>${r.usage_count || 0} builds<div class="muted">${fmtTime(r.last_used_at)}</div></td>
       <td>
         <div class="toolbar-row">
-          <button class="btn btn-ghost btn-xs" onclick="verifyResource('${esc(r.id)}')">Verify</button>
-          <button class="btn btn-ghost btn-xs" onclick="togglePinResource('${esc(r.id)}', ${!r.pinned})">${r.pinned ? "📌 Unpin" : "Pin"}</button>
-          <button class="btn btn-danger btn-xs" onclick="removeResource('${esc(r.id)}')">Remove</button>
+          <button class="btn btn-ghost btn-xs" data-action="verify-resource" data-res-id="${esc(r.id)}">Verify</button>
+          <button class="btn btn-ghost btn-xs" data-action="toggle-pin-resource" data-res-id="${esc(r.id)}" data-pinned="${!r.pinned ? "true" : "false"}">${r.pinned ? "📌 Unpin" : "Pin"}</button>
+          <button class="btn btn-danger btn-xs" data-action="remove-resource" data-res-id="${esc(r.id)}">Remove</button>
         </div>
       </td>
     </tr>`).join("") : `<tr><td colspan="6" class="muted">No cached resources yet. Start a build to populate the persistent global cache.</td></tr>`;
@@ -265,14 +265,14 @@ function renderProotDistrosAndApps(data) {
         ? `<span class="pill pill-green mono">Installed ✓</span>`
         : `<span class="pill pill-muted mono">${esc(d.oci_image || d.alias)}</span>`;
       const actions = d.installed
-        ? `<button type="button" class="btn btn-primary btn-xs" onclick="prootLaunchDesktop('${esc(d.alias)}')">🖥 Launch X11</button>
-           <button type="button" class="btn btn-secondary btn-xs" onclick="openProotInteractiveShell('${esc(d.alias)}')">⌘ Shell</button>
-           <button type="button" class="btn btn-ghost btn-xs" onclick="prootSetupDesktop('${esc(d.alias)}')">⚙ Setup DE</button>
-           <button type="button" class="btn btn-ghost btn-xs" onclick="prootBackupDistro('${esc(d.alias)}')">💾 Backup</button>
-           <button type="button" class="btn btn-ghost btn-xs" onclick="prootResetDistro('${esc(d.alias)}')">🔄 Reset</button>
-           <button type="button" class="btn btn-danger btn-xs" onclick="prootRemoveDistro('${esc(d.alias)}')">🗑 Remove</button>`
-        : `<button type="button" class="btn btn-primary btn-xs" onclick="prootInstallPreset('${esc(d.alias)}', true)">⬇ Install + Desktop</button>
-           <button type="button" class="btn btn-secondary btn-xs" onclick="prootInstallPreset('${esc(d.alias)}', false)">⬇ Base CLI Only</button>`;
+        ? `<button type="button" class="btn btn-primary btn-xs" data-action="proot-launch" data-alias="${esc(d.alias)}">🖥 Launch X11</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-action="proot-shell" data-alias="${esc(d.alias)}">⌘ Shell</button>
+           <button type="button" class="btn btn-ghost btn-xs" data-action="proot-setup-de" data-alias="${esc(d.alias)}">⚙ Setup DE</button>
+           <button type="button" class="btn btn-ghost btn-xs" data-action="proot-backup" data-alias="${esc(d.alias)}">💾 Backup</button>
+           <button type="button" class="btn btn-ghost btn-xs" data-action="proot-reset" data-alias="${esc(d.alias)}">🔄 Reset</button>
+           <button type="button" class="btn btn-danger btn-xs" data-action="proot-remove" data-alias="${esc(d.alias)}">🗑 Remove</button>`
+        : `<button type="button" class="btn btn-primary btn-xs" data-action="proot-install-preset" data-alias="${esc(d.alias)}" data-with-desktop="true">⬇ Install + Desktop</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-action="proot-install-preset" data-alias="${esc(d.alias)}" data-with-desktop="false">⬇ Base CLI Only</button>`;
       return `
         <div class="proot-distro-row ${d.installed ? "installed" : ""}">
           <div class="proot-distro-head">
@@ -319,7 +319,7 @@ function renderProotDistrosAndApps(data) {
         : `<span class="pill pill-blue mono" style="font-size:10px">1-Tap</span>`;
       const lu = fmtRelativeTime(a.last_used_at);
       return `
-        <button type="button" class="proot-app-tile ${a.installed ? "installed" : ""}" title="${esc(a.description || a.name)}" data-app-id="${esc(a.id)}" data-app-name="${esc(a.name)}" data-installed="${a.installed ? "true" : "false"}" onclick="prootInstallDesktopApp(this.dataset.appId, this.dataset.appName, this.dataset.installed === 'true')">
+        <button type="button" class="proot-app-tile ${a.installed ? "installed" : ""}" title="${esc(a.description || a.name)}" data-action="proot-install-app" data-app-id="${esc(a.id)}" data-app-name="${esc(a.name)}" data-installed="${a.installed ? "true" : "false"}">
           <div class="proot-app-icon">${esc(a.icon || "📦")}</div>
           <div class="proot-app-name">${esc(a.name)}</div>
           <div class="proot-app-cat">${esc(lu || a.category || "App")}</div>
@@ -338,7 +338,7 @@ function renderProotBackups(backups) {
         <strong class="mono" style="font-size:12px">${esc(b.name)}</strong>
         <div class="muted mono" style="font-size:11px">${fmtBytes(b.size_bytes || 0)} · ${fmtTime(b.modified_at)}</div>
       </div>
-      <button type="button" class="btn btn-secondary btn-xs" data-backup-name="${esc(b.name)}" onclick="prootRestoreBackup(this.dataset.backupName)">↺ Restore</button>
+      <button type="button" class="btn btn-secondary btn-xs" data-action="proot-restore-backup" data-backup-name="${esc(b.name)}">↺ Restore</button>
     </div>`).join("") : `<div class="muted">No container backups yet. Tap 💾 Backup on any installed distro.</div>`;
 }
 

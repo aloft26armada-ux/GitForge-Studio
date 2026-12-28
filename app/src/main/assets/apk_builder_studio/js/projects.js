@@ -55,15 +55,15 @@ function renderProjectsList() {
         </div>
         <div class="muted mt-8">SDK ${cfg.compile_sdk || 35} · Gradle ${esc(cfg.gradle_version || "8.7")} · AGP ${esc(cfg.agp_version || "8.6.1")} · JDK ${esc(cfg.java_version || "17")}</div>
         <div class="toolbar-row mt-12">
-          <button type="button" class="btn ${active ? "btn-secondary" : "btn-primary"} btn-xs" onclick="selectProject('${esc(p.id)}')">${active ? "✓ Active" : "Open"}</button>
-          <button type="button" class="btn btn-secondary btn-xs" data-pid="${esc(p.id)}" data-pname="${esc(p.name)}" onclick="duplicateProject(this.dataset.pid, this.dataset.pname)">Duplicate</button>
+          <button type="button" class="btn ${active ? "btn-secondary" : "btn-primary"} btn-xs" data-action="select-project" data-project-id="${esc(p.id)}">${active ? "✓ Active" : "Open"}</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-action="duplicate-project" data-pid="${esc(p.id)}" data-pname="${esc(p.name)}">Duplicate</button>
           <a class="btn btn-ghost btn-xs" href="${esc(withAuthToken(`/api/projects/${p.id}/export-zip`))}">Export ZIP</a>
-          <button type="button" class="btn btn-danger btn-xs" onclick="deleteProject('${esc(p.id)}')">Delete</button>
+          <button type="button" class="btn btn-danger btn-xs" data-action="delete-project" data-project-id="${esc(p.id)}">Delete</button>
         </div>
 
         <!-- Inline Collapsible Project Configuration (Collapsed by Default) -->
         <div class="project-cfg-box ${cfgExpanded ? "expanded" : ""}" data-project-cfg="${esc(p.id)}">
-          <button type="button" class="project-cfg-toggle" aria-expanded="${cfgExpanded}" onclick="toggleProjectConfig('${esc(p.id)}')">
+          <button type="button" class="project-cfg-toggle" aria-expanded="${cfgExpanded}" data-action="toggle-project-config" data-project-id="${esc(p.id)}">
             <span class="project-cfg-toggle-left">
               <span class="project-cfg-chevron" aria-hidden="true">▸</span>
               <span>⚙ Project Configuration</span>
@@ -83,7 +83,7 @@ function renderProjectsList() {
               <div><label>Required Java</label><input class="input" data-cfg-field="java_version" value="${esc(cfg.java_version || "17")}" /></div>
             </div>
             <div class="project-cfg-actions">
-              <button type="button" class="btn btn-primary btn-sm" onclick="saveProjectConfig('${esc(p.id)}', this)">💾 Save Configuration</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="save-project-config" data-project-id="${esc(p.id)}">💾 Save Configuration</button>
             </div>
           </div>
         </div>

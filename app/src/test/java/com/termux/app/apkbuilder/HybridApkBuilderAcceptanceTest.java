@@ -3427,6 +3427,127 @@ public class HybridApkBuilderAcceptanceTest {
         assertEquals("Evicted session must rehydrate transparently from SQLite", firstSid, rehydrated.getString("session_id"));
     }
 
+    @Test
+    public void test59_strictCspZeroInlineHandlersAndAiAutoApproveDefaultFalse() throws Exception {
+        // 1. Strict Studio CSP: script-src 'self' with no 'unsafe-inline'
+        assertTrue("STUDIO_CSP_HEADER must enforce script-src 'self'",
+            ApkBuilderLocalServer.STUDIO_CSP_HEADER.contains("script-src 'self';"));
+        assertFalse("STUDIO_CSP_HEADER must not allow 'unsafe-inline' in script-src",
+            ApkBuilderLocalServer.STUDIO_CSP_HEADER.contains("script-src 'self' 'unsafe-inline'"));
+
+        // 2. Zero inline on*= handlers across Studio index.html and all 10 JS modules
+        android.content.res.AssetManager am = mCtx.getAssets();
+        java.util.regex.Pattern inlineHandlerPattern = java.util.regex.Pattern.compile("(?i)\\bon[a-z]+\\s*=\\s*[\"']");
+        String[] studioAssets = new String[]{
+            "apk_builder_studio/index.html",
+            "apk_builder_studio/js/core.js",
+            "apk_builder_studio/js/projects.js",
+            "apk_builder_studio/js/github.js",
+            "apk_builder_studio/js/preview.js",
+            "apk_builder_studio/js/editor.js",
+            "apk_builder_studio/js/build.js",
+            "apk_builder_studio/js/resources_proot.js",
+            "apk_builder_studio/js/exports_settings.js",
+            "apk_builder_studio/js/ai.js",
+            "apk_builder_studio/js/boot.js"
+        };
+        for (String assetPath : studioAssets) {
+            String text = readAssetText(am, assetPath);
+            assertFalse("Inline event handler found in " + assetPath, inlineHandlerPattern.matcher(text).find());
+        }
+        String indexHtml = readAssetText(am, "apk_builder_studio/index.html");
+        java.util.regex.Matcher scriptMatcher = java.util.regex.Pattern.compile("(?is)<script\\b([^>]*)>(.*?)</script>").matcher(indexHtml);
+        while (scriptMatcher.find()) {
+            assertTrue("All <script> tags in index.html must load external src files", scriptMatcher.group(1).contains("src="));
+            assertTrue("Inline <script> body must be empty in index.html", scriptMatcher.group(2).trim().isEmpty());
+        }
+        assertTrue("AI agent toolbar must default to Ask Approval",
+            indexHtml.contains("<option value=\"false\" selected>🛡 Ask Approval Before Edits/Shell</option>"));
+        assertTrue("Floating AI overlay must default to Ask Approval",
+            indexHtml.contains("<option value=\"false\" selected>🛡 Ask Approval</option>"));
+        String bootJs = readAssetText(am, "apk_builder_studio/js/boot.js");
+        assertTrue("boot.js must register centralized delegated Studio event listeners",
+            bootJs.contains("function registerDelegatedStudioEvents()"));
+
+        // 3. AI Agent auto_approve defaults safely to false across orchestrator & SQLite
+        assertFalse("DEFAULT_AUTO_APPROVE must be false", AiAgentOrchestrator.DEFAULT_AUTO_APPROVE);
+        String owner = "sec_auto_approve_owner";
+        mDb.upsertAgentSession(new JSONObject()
+            .put("session_id", "aisess_default_sec_1")
+            .put("owner_id", owner)
+            .put("project_id", "")
+            .put("title", "Default Approval Session"));
+        JSONObject persisted = mDb.getAgentSession("aisess_default_sec_1", owner);
+        assertNotNull(persisted);
+        assertFalse("SQLite AGENT_SESSION must default auto_approve to false", persisted.getBoolean("auto_approve"));
+
+        // 4. End-to-end approval gate: omitting auto_approve pauses privileged shell execution until approved/rejected
+        final java.util.concurrent.atomic.AtomicInteger llmStep = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger shellInvocations = new java.util.concurrent.atomic.AtomicInteger(0);
+        AiAppAssistantEngine.AiHttpClient mockLlm = (method, fullUrl, headers, jsonBody) -> {
+            Map<String, String> hdrs = new java.util.HashMap<>();
+            if ("POST".equals(method) && fullUrl.contains("/chat/completions")) {
+                int step = llmStep.incrementAndGet();
+                String replyJson = (step == 1)
+                    ? "{\"thought\":\"Run shell check\",\"tool_calls\":[{\"tool\":\"run_termux_command\",\"args\":{\"command\":\"echo should_not_run\"}}],\"final_response\":\"\"}"
+                    : "{\"thought\":\"User rejected shell command\",\"tool_calls\":[],\"final_response\":\"Understood, skipped shell command.\"}";
+                try {
+                    String wrapped = new JSONObject().put("choices", new org.json.JSONArray().put(
+                        new JSONObject().put("message", new JSONObject().put("content", replyJson)))).toString();
+                    return new AiAppAssistantEngine.HttpResponse(200, wrapped, hdrs);
+                } catch (Exception e) {
+                    throw new IOException(e);
+                }
+            }
+            return new AiAppAssistantEngine.HttpResponse(200, "{}", hdrs);
+        };
+        AiAgentOrchestrator.ShellRunner guardedShell = (wd, cmd, to, cf, pr) -> {
+            shellInvocations.incrementAndGet();
+            return new AiAgentOrchestrator.ShellResult(0, "ran", false);
+        };
+        AiAgentOrchestrator.FileDownloader noopDl = (u, d) -> new JSONObject().put("size_bytes", 0).put("sha256", "");
+
+        AiAppAssistantEngine ai = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, new File(mTempRoot, "ai_keys_59"), mockLlm);
+        ai.saveAiConfig(owner, new JSONObject()
+            .put("provider", "openai")
+            .put("api_key", "sk-test-sec59-1234567890abcdef")
+            .put("model_id", "gpt-4o-mini"));
+
+        AiAgentOrchestrator orch = new AiAgentOrchestrator(mCtx, mDb, mProjects, ai, guardedShell, noopDl);
+        JSONObject freshSess = orch.resetSession(owner, null, "");
+        assertFalse("Fresh AI session must default auto_approve to false", freshSess.getBoolean("auto_approve"));
+
+        // Deliberately omit auto_approve from request body
+        JSONObject started = orch.startUserTurnAsync(owner, new JSONObject()
+            .put("session_id", freshSess.getString("session_id"))
+            .put("project_id", "")
+            .put("message", "Run a shell check"));
+        String sid = started.getString("session_id");
+        assertFalse("Turn started without auto_approve must keep auto_approve=false", started.getBoolean("auto_approve"));
+
+        String approvalId = "";
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (System.currentTimeMillis() < deadline) {
+            JSONObject st = orch.getOrCreateSessionState(owner, sid, "");
+            if ("AWAITING_APPROVAL".equals(st.optString("status")) && st.has("pending_approval")) {
+                approvalId = st.getJSONObject("pending_approval").optString("approval_id", "");
+                if (!approvalId.isEmpty()) break;
+            }
+            Thread.sleep(25L);
+        }
+        assertFalse("Privileged tool must pause in AWAITING_APPROVAL when auto_approve is omitted", approvalId.isEmpty());
+        assertEquals("Shell runner must not execute prior to user approval", 0, shellInvocations.get());
+
+        orch.resolveApproval(owner, sid, approvalId, false);
+        long finishDeadline = System.currentTimeMillis() + 5000L;
+        while (System.currentTimeMillis() < finishDeadline) {
+            JSONObject st = orch.getOrCreateSessionState(owner, sid, "");
+            if ("IDLE".equals(st.optString("status"))) break;
+            Thread.sleep(25L);
+        }
+        assertEquals("Rejected privileged tool must never invoke shell runner", 0, shellInvocations.get());
+    }
+
     private static String readAssetText(android.content.res.AssetManager am, String assetPath) throws IOException {
         try (java.io.InputStream is = am.open(assetPath);
              java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {

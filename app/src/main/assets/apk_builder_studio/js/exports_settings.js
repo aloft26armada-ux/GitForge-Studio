@@ -18,7 +18,7 @@ async function loadKeystoresAndSigning() {
       ? `<span class="pill pill-red mono">Missing file</span>`
       : (isActiveMatch ? `<span class="pill pill-green mono">Active Project</span>` : `<span class="pill pill-muted mono">${esc(pName)}</span>`);
     const assignBtn = (!isActiveMatch && activeProj && s.file_exists !== false)
-      ? `<button type="button" class="btn btn-secondary btn-xs" onclick="assignSigningToActiveProject('${esc(s.id)}')">Use Here</button>`
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-action="assign-signing" data-signing-id="${esc(s.id)}">Use Here</button>`
       : "";
     return `
     <div class="list-row">
@@ -28,7 +28,7 @@ async function loadKeystoresAndSigning() {
       </div>
       <div class="toolbar-row" style="gap:6px">
         ${assignBtn}
-        <button type="button" class="btn btn-danger btn-xs" onclick="deleteSigning('${esc(s.id)}')">Delete</button>
+        <button type="button" class="btn btn-danger btn-xs" data-action="delete-signing" data-signing-id="${esc(s.id)}">Delete</button>
       </div>
     </div>`;
   }).join("") : `<div class="muted">No release signing keystores configured yet.</div>`;
@@ -107,7 +107,7 @@ async function loadTemplates() {
         </div>
       </div>
       <p class="muted">${esc(t.description)}</p>
-      <button class="btn btn-primary btn-sm" data-tpl-id="${esc(t.id)}" data-tpl-title="${esc(t.title)}" data-tpl-lang="${esc(t.language)}" data-tpl-ui="${esc(t.ui_framework)}" onclick="createFromTemplate(this.dataset.tplId, this.dataset.tplTitle, this.dataset.tplLang, this.dataset.tplUi)">Use Template</button>
+      <button class="btn btn-primary btn-sm" data-action="create-from-template" data-tpl-id="${esc(t.id)}" data-tpl-title="${esc(t.title)}" data-tpl-lang="${esc(t.language)}" data-tpl-ui="${esc(t.ui_framework)}">Use Template</button>
     </div>`;
   }).join("");
 }

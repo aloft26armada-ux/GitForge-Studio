@@ -2,6 +2,218 @@
 window.GitForgeModules.push({ name: "boot.js", lines: 1053 });
 
 // ============================================================================
+// DELEGATED EVENT DISPATCHER (CSP script-src 'self' — zero inline handlers)
+// ============================================================================
+function registerDelegatedStudioEvents() {
+  document.addEventListener("click", (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest("[data-action]") : null;
+    if (!target) return;
+    const action = target.dataset.action;
+    const d = target.dataset;
+    switch (action) {
+      // Navigation & Modals
+      case "switch-view":
+        UI.switchView(d.targetView || d.view);
+        break;
+      case "new-project-modal":
+        UI.switchView("projects");
+        UI.openCreateProjectModal();
+        break;
+      case "close-modal":
+        UI.closeModal(d.modal);
+        break;
+
+      // Projects
+      case "select-project":
+        selectProject(d.projectId);
+        break;
+      case "duplicate-project":
+        duplicateProject(d.pid, d.pname);
+        break;
+      case "delete-project":
+        deleteProject(d.projectId);
+        break;
+      case "toggle-project-config":
+        toggleProjectConfig(d.projectId);
+        break;
+      case "save-project-config":
+        saveProjectConfig(d.projectId, target);
+        break;
+
+      // Code Editor
+      case "toggle-ide-folder":
+        toggleIdeFolder(d.folderPath);
+        break;
+      case "open-ide-file":
+        if (d.line !== undefined) {
+          openIdeFile(d.filePath, d.focusTab === "true", Number(d.line || 1));
+        } else {
+          openIdeFile(d.filePath, d.focusTab === "true");
+        }
+        break;
+      case "switch-ide-tab":
+        switchIdeTab(d.tabPath);
+        break;
+      case "close-ide-tab":
+        ev.stopPropagation();
+        closeIdeTab(d.closePath);
+        break;
+      case "jump-file-line":
+        jumpToProjectFileLine(d.filePath, Number(d.line || 1));
+        break;
+
+      // Live Preview
+      case "select-inspected-view":
+        selectInspectedViewIndex(Number(d.viewIdx));
+        break;
+      case "toggle-inline-fullscreen":
+        toggleInlineSandboxFullscreen();
+        break;
+      case "lp-build-reload":
+        triggerLivePreviewBuildAndReload(d.force !== "false");
+        break;
+      case "lp-node-btn":
+        logLivePreviewEvent("Button clicked: " + (d.lbl || ""));
+        toast("App: " + (d.lbl || ""));
+        break;
+      case "lp-node-tab":
+        if (target.parentElement) {
+          target.parentElement.querySelectorAll(".lp-node-tab").forEach(b => b.classList.remove("active"));
+        }
+        target.classList.add("active");
+        logLivePreviewEvent("Tab selected: " + (d.lbl || ""));
+        break;
+
+      // Build Center & Artifacts
+      case "install-artifact":
+        installNativeApk(d.artId, d.artType);
+        break;
+      case "rename-artifact":
+        renameExportArtifact(d.artId, d.artName);
+        break;
+      case "delete-artifact":
+        deleteExportArtifact(d.artId, d.artName, d.buildId);
+        break;
+      case "analyze-artifact":
+        analyzeHistoryArtifact(d.buildId, d.artId);
+        break;
+      case "toggle-history-details":
+        toggleHistoryArtifactDetails(d.buildId);
+        break;
+      case "view-build-logs":
+        viewBuildLogs(d.buildId, true);
+        break;
+      case "copy-build-failure":
+        copyBuildFailureById(d.buildId, target);
+        break;
+
+      // Signing & Templates
+      case "assign-signing":
+        assignSigningToActiveProject(d.signingId);
+        break;
+      case "delete-signing":
+        deleteSigning(d.signingId);
+        break;
+      case "create-from-template":
+        createFromTemplate(d.tplId, d.tplTitle, d.tplLang, d.tplUi);
+        break;
+
+      // GitHub
+      case "gh-visual-diff":
+        openGhVisualDiff(d.diffPath);
+        break;
+      case "gh-unstage-file":
+        toggleGhFileStage(d.rmPath, false);
+        renderGhFilePicker();
+        break;
+
+      // AI Assistant
+      case "toggle-ai-skill":
+        toggleAiSkillPack(d.skillId);
+        break;
+      case "ai-clear-build-log":
+        State.aiPendingBuildLog = "";
+        renderAiComposerAttachments();
+        break;
+      case "ai-rm-attached-file":
+        State.aiPendingAttachedFiles = State.aiPendingAttachedFiles.filter(x => x !== d.rmFile);
+        renderAiComposerAttachments();
+        break;
+      case "ai-resolve-approval":
+        resolveAiToolApproval(d.approvalId, d.approved === "true");
+        break;
+      case "ai-rollback-turn":
+        rollbackAiTurnCheckpoint(d.patchBatchId);
+        break;
+      case "ai-build-apk":
+        setAiFloatingOverlayOpen(false);
+        UI.switchView("build");
+        startBuild();
+        break;
+
+      // Resource Manager & PRoot Linux
+      case "verify-resource":
+        verifyResource(d.resId);
+        break;
+      case "toggle-pin-resource":
+        togglePinResource(d.resId, d.pinned === "true");
+        break;
+      case "remove-resource":
+        removeResource(d.resId);
+        break;
+      case "proot-launch":
+        prootLaunchDesktop(d.alias);
+        break;
+      case "proot-shell":
+        openProotInteractiveShell(d.alias);
+        break;
+      case "proot-setup-de":
+        prootSetupDesktop(d.alias);
+        break;
+      case "proot-backup":
+        prootBackupDistro(d.alias);
+        break;
+      case "proot-reset":
+        prootResetDistro(d.alias);
+        break;
+      case "proot-remove":
+        prootRemoveDistro(d.alias);
+        break;
+      case "proot-install-preset":
+        prootInstallPreset(d.alias, d.withDesktop === "true");
+        break;
+      case "proot-install-app":
+        prootInstallDesktopApp(d.appId, d.appName, d.installed === "true");
+        break;
+      case "proot-restore-backup":
+        prootRestoreBackup(d.backupName);
+        break;
+    }
+  });
+
+  document.addEventListener("change", (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest("[data-change-action]") : null;
+    if (!target) return;
+    const action = target.dataset.changeAction;
+    const d = target.dataset;
+    switch (action) {
+      case "lp-toggle":
+        logLivePreviewEvent("Toggled " + (d.lbl || "") + ": " + target.checked);
+        break;
+      case "lp-input":
+        logLivePreviewEvent("Input #" + (d.nodeId || "field") + " updated");
+        break;
+      case "gh-stage-file":
+        toggleGhFileStage(d.gitChg || d.ghFile, target.checked);
+        break;
+      case "gh-stage-folder":
+        toggleGhFolderStage(d.ghFolder, target.checked);
+        break;
+    }
+  });
+}
+
+// ============================================================================
 // EVENT WIRING
 // ============================================================================
 document.addEventListener("DOMContentLoaded", async () => {
@@ -11,6 +223,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
   applyCustomThemeColors(loadStoredThemeColors(), false);
+  registerDelegatedStudioEvents();
 
   document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => UI.switchView(b.dataset.view)));
   document.getElementById("btnMenuToggle").onclick = (e) => {
@@ -387,7 +600,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const fileSet = new Set(hits.map(h => h.path));
     resEl.innerHTML = hits.length
       ? (`<div class="muted mono" style="font-size:11px;padding:2px 4px">${hits.length} match(es) in ${fileSet.size} file(s)</div>` +
-        hits.map(h => `<div class="tree-row mono" style="font-size:11.5px" data-file-path="${esc(h.path)}" data-line="${Number(h.line || 1)}" onclick="openIdeFile(this.dataset.filePath, false, Number(this.dataset.line || 1))"><strong style="color:var(--accent)">${esc(h.path)}:${Number(h.line || 1)}</strong> — ${esc(h.preview)}</div>`).join(""))
+        hits.map(h => `<div class="tree-row mono" style="font-size:11.5px" data-action="open-ide-file" data-file-path="${esc(h.path)}" data-line="${Number(h.line || 1)}" data-focus-tab="false"><strong style="color:var(--accent)">${esc(h.path)}:${Number(h.line || 1)}</strong> — ${esc(h.preview)}</div>`).join(""))
       : `<div class="muted mt-8">No matches</div>`;
   };
   document.getElementById("btnIdeClearSearch").onclick = () => {
@@ -793,8 +1006,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         <div class="muted mt-8">${esc(r.notes)}</div>
         <div class="muted mt-8">Detected: JDK ${esc(mf.java?.required_version)} · Gradle ${esc(mf.gradle?.required_version)} · SDK ${mf.android_sdk?.compile_sdk} · Cached: ${(mf.cached_resources || []).length} · Missing: ${(mf.missing_resources || []).length}</div>
         <div class="toolbar-row mt-8">
-          <button class="btn btn-primary btn-xs" onclick="UI.switchView('build')">Review Build Preparation</button>
-          <button class="btn btn-secondary btn-xs" onclick="UI.switchView('preview')">📱 Open Live Preview</button>
+          <button class="btn btn-primary btn-xs" data-action="switch-view" data-target-view="build">Review Build Preparation</button>
+          <button class="btn btn-secondary btn-xs" data-action="switch-view" data-target-view="preview">📱 Open Live Preview</button>
         </div>
       </div>`;
   };

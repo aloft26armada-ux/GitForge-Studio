@@ -209,10 +209,10 @@ function renderAiSkillPackBars() {
   const catalog = State.aiSkillCatalog || [];
   const pinned = State.aiPinnedSkills || [];
   const autoActive = pinned.length === 0;
-  const html = `<button type="button" class="ai-skill-chip ${autoActive ? "active" : ""}" data-skill-id="auto" onclick="toggleAiSkillPack('auto')" title="Automatically inject relevant Android skill packs per prompt">✨ Auto</button>`
+  const html = `<button type="button" class="ai-skill-chip ${autoActive ? "active" : ""}" data-action="toggle-ai-skill" data-skill-id="auto" title="Automatically inject relevant Android skill packs per prompt">✨ Auto</button>`
     + catalog.map(s => {
       const isOn = pinned.includes(s.id);
-      return `<button type="button" class="ai-skill-chip ${isOn ? "active" : ""}" data-skill-id="${esc(s.id)}" title="${esc(s.summary || s.name)}" onclick="toggleAiSkillPack('${esc(s.id)}')">${esc(s.icon || "🧩")} ${esc(s.name)}</button>`;
+      return `<button type="button" class="ai-skill-chip ${isOn ? "active" : ""}" data-action="toggle-ai-skill" data-skill-id="${esc(s.id)}" title="${esc(s.summary || s.name)}">${esc(s.icon || "🧩")} ${esc(s.name)}</button>`;
     }).join("");
   const bar1 = document.getElementById("aiSkillPacksBar");
   const bar2 = document.getElementById("aiFloatSkillPacksBar");
@@ -411,10 +411,10 @@ function renderAiComposerAttachments() {
   const chips = [];
   if (State.aiPendingBuildLog) {
     const lineCnt = State.aiPendingBuildLog.split(/\r?\n/).filter(Boolean).length;
-    chips.push(`<span class="pill pill-amber">⚠ Build Error (${lineCnt} lines) <button type="button" class="btn btn-ghost btn-xs" style="margin-left:4px;padding:0 4px;min-height:18px" onclick="State.aiPendingBuildLog=''; renderAiComposerAttachments();">✕</button></span>`);
+    chips.push(`<span class="pill pill-amber">⚠ Build Error (${lineCnt} lines) <button type="button" class="btn btn-ghost btn-xs" style="margin-left:4px;padding:0 4px;min-height:18px" data-action="ai-clear-build-log">✕</button></span>`);
   }
   for (const f of State.aiPendingAttachedFiles) {
-    chips.push(`<span class="pill pill-blue mono">📄 ${esc(f)} <button type="button" class="btn btn-ghost btn-xs" data-rm-file="${esc(f)}" style="margin-left:4px;padding:0 4px;min-height:18px" onclick="State.aiPendingAttachedFiles=State.aiPendingAttachedFiles.filter(x=>x!==this.dataset.rmFile); renderAiComposerAttachments();">✕</button></span>`);
+    chips.push(`<span class="pill pill-blue mono">📄 ${esc(f)} <button type="button" class="btn btn-ghost btn-xs" data-action="ai-rm-attached-file" data-rm-file="${esc(f)}" style="margin-left:4px;padding:0 4px;min-height:18px">✕</button></span>`);
   }
   const html = chips.join("");
   for (const id of ["aiComposerAttachments", "aiFloatComposerAttachments"]) {
@@ -703,8 +703,8 @@ function buildAiChatTimelineHtml(items) {
       const pillCls = st === "DONE" ? "pill-green" : (st === "ERROR" || st === "REJECTED" ? "pill-red" : (st === "AWAITING_APPROVAL" ? "pill-amber" : "pill-blue"));
       const approvalBar = (st === "AWAITING_APPROVAL" && it.approval_id) ? `
         <div class="toolbar-row mt-8">
-          <button type="button" class="btn btn-primary btn-xs" onclick="resolveAiToolApproval('${esc(it.approval_id)}', true)">✅ Approve &amp; Run</button>
-          <button type="button" class="btn btn-danger btn-xs" onclick="resolveAiToolApproval('${esc(it.approval_id)}', false)">✕ Reject</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="ai-resolve-approval" data-approval-id="${esc(it.approval_id)}" data-approved="true">✅ Approve &amp; Run</button>
+          <button type="button" class="btn btn-danger btn-xs" data-action="ai-resolve-approval" data-approval-id="${esc(it.approval_id)}" data-approved="false">✕ Reject</button>
         </div>` : "";
       const diffBlock = it.diff ? `<pre class="ai-diff-pre">${renderColoredDiffHtml(it.diff)}</pre>` : "";
       const outBlock = it.output ? `<pre class="ai-tool-output">${esc(it.output)}</pre>` : "";
@@ -724,8 +724,8 @@ function buildAiChatTimelineHtml(items) {
         ? `<div class="muted mono" style="font-size:11px">✨ ${esc(it.provider_name || "AI")} · ${esc(it.model_id || "")}</div>` : "";
       const actions = it.patch_batch_id ? `
         <div class="toolbar-row mt-8">
-          <button type="button" class="btn btn-ghost btn-xs" onclick="rollbackAiTurnCheckpoint('${esc(it.patch_batch_id)}')">↩ Undo Turn (${Number(it.mutated_files || 0)} file(s))</button>
-          <button type="button" class="btn btn-primary btn-xs" onclick="setAiFloatingOverlayOpen(false); UI.switchView('build'); startBuild();">▶ Build APK</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="ai-rollback-turn" data-patch-batch-id="${esc(it.patch_batch_id)}">↩ Undo Turn (${Number(it.mutated_files || 0)} file(s))</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="ai-build-apk">▶ Build APK</button>
         </div>` : "";
       return `
         <div class="ai-msg-assistant">
@@ -851,7 +851,7 @@ async function sendAiAgentMessage(overrideText, overrideBuildLog, sourceInputId)
   const modelEl = State.aiOverlayOpen ? document.getElementById("aiFloatModelQuick") : document.getElementById("aiAgentModelQuick");
   const quickModel = (modelEl && modelEl.value) || "";
   const approveEl = State.aiOverlayOpen ? document.getElementById("aiFloatAutoApprove") : document.getElementById("aiAgentAutoApprove");
-  const autoApprove = ((approveEl && approveEl.value) || "true") === "true";
+  const autoApprove = ((approveEl && approveEl.value) || "false") === "true";
 
   if (promptEl && overrideText === undefined) promptEl.value = "";
   const filesToSend = [...State.aiPendingAttachedFiles];
