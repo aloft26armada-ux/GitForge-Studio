@@ -81,15 +81,24 @@ if [ -d "$ROOT_DIR/.git" ] && git -C "$ROOT_DIR" submodule status >/dev/null 2>&
 fi
 
 # Fallback / ZIP mode: fetch exact pinned submodule commits from upstream termux/termux-x11
+# Pinned to the commit matching our lorie/src/main/cpp/ recipes & patches (includes libtirpc).
+TERMUX_X11_REPO="https://github.com/termux/termux-x11.git"
+TERMUX_X11_COMMIT="5fa828b54a323a62af6fb10b52db93839cd723ad"
+
 if [ -z "${TMPDIR:-}" ] && [ -d "/data/data/com.termux/files/usr/tmp" ]; then
   export TMPDIR="/data/data/com.termux/files/usr/tmp"
 fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "Fetching pinned Termux:X11 native submodules from https://github.com/termux/termux-x11.git ..."
-git clone --depth 1 --filter=blob:none https://github.com/termux/termux-x11.git "$TMP_DIR/termux-x11"
-git -C "$TMP_DIR/termux-x11" submodule update --init --recursive --jobs 8 --depth 1 ||   git -C "$TMP_DIR/termux-x11" submodule update --init --recursive --jobs 4
+echo "Fetching pinned Termux:X11 native submodules from $TERMUX_X11_REPO ($TERMUX_X11_COMMIT) ..."
+mkdir -p "$TMP_DIR/termux-x11"
+git -C "$TMP_DIR/termux-x11" init -q
+git -C "$TMP_DIR/termux-x11" remote add origin "$TERMUX_X11_REPO"
+git -C "$TMP_DIR/termux-x11" fetch --depth 1 --filter=blob:none origin "$TERMUX_X11_COMMIT"
+git -C "$TMP_DIR/termux-x11" checkout -q FETCH_HEAD
+git -C "$TMP_DIR/termux-x11" submodule update --init --recursive --jobs 8 --depth 1 || \
+  git -C "$TMP_DIR/termux-x11" submodule update --init --recursive --jobs 4
 
 copy_submodules "$TMP_DIR/termux-x11/lorie/src/main/cpp" "$CPP_DIR"
 
