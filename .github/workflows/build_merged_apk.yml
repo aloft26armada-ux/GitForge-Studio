@@ -50,6 +50,19 @@ jobs:
       - name: Fetch Termux:X11 native submodules
         run: bash ./scripts/fetch-x11-submodules.sh
 
+      - name: Validate Studio frontend JS syntax
+        run: |
+          for f in app/src/main/assets/apk_builder_studio/js/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run unit tests
+        env:
+          TERMUX_PACKAGE_VARIANT: ${{ matrix.package_variant }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
       - name: Build merged debug APKs and X11 companion packages
         env:
           TERMUX_PACKAGE_VARIANT: ${{ matrix.package_variant }}

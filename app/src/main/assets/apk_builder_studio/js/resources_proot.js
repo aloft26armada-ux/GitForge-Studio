@@ -319,7 +319,7 @@ function renderProotDistrosAndApps(data) {
         : `<span class="pill pill-blue mono" style="font-size:10px">1-Tap</span>`;
       const lu = fmtRelativeTime(a.last_used_at);
       return `
-        <button type="button" class="proot-app-tile ${a.installed ? "installed" : ""}" title="${esc(a.description || a.name)}" onclick="prootInstallDesktopApp('${esc(a.id)}', '${esc(a.name)}', ${a.installed ? "true" : "false"})">
+        <button type="button" class="proot-app-tile ${a.installed ? "installed" : ""}" title="${esc(a.description || a.name)}" data-app-id="${esc(a.id)}" data-app-name="${esc(a.name)}" data-installed="${a.installed ? "true" : "false"}" onclick="prootInstallDesktopApp(this.dataset.appId, this.dataset.appName, this.dataset.installed === 'true')">
           <div class="proot-app-icon">${esc(a.icon || "📦")}</div>
           <div class="proot-app-name">${esc(a.name)}</div>
           <div class="proot-app-cat">${esc(lu || a.category || "App")}</div>
@@ -338,7 +338,7 @@ function renderProotBackups(backups) {
         <strong class="mono" style="font-size:12px">${esc(b.name)}</strong>
         <div class="muted mono" style="font-size:11px">${fmtBytes(b.size_bytes || 0)} · ${fmtTime(b.modified_at)}</div>
       </div>
-      <button type="button" class="btn btn-secondary btn-xs" onclick="prootRestoreBackup('${esc(b.name)}')">↺ Restore</button>
+      <button type="button" class="btn btn-secondary btn-xs" data-backup-name="${esc(b.name)}" onclick="prootRestoreBackup(this.dataset.backupName)">↺ Restore</button>
     </div>`).join("") : `<div class="muted">No container backups yet. Tap 💾 Backup on any installed distro.</div>`;
 }
 

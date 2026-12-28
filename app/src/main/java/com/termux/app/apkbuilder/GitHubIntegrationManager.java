@@ -1342,6 +1342,7 @@ public final class GitHubIntegrationManager {
         job.put("message", "Preparing files for GitHub commit...");
         job.put("started_at", System.currentTimeMillis());
         mPushJobs.put(jobId, job);
+        prunePushJobsIfNeeded();
 
         mPushExecutor.submit(() -> {
             try {
@@ -1353,6 +1354,7 @@ public final class GitHubIntegrationManager {
                 res.put("progress", 100);
                 res.put("completed_at", System.currentTimeMillis());
                 mPushJobs.put(jobId, res);
+                prunePushJobsIfNeeded();
                 BuildEventBus.publishGithubPushProgress(
                     jobId, cleanOwner, "COMPLETED",
                     res.optInt("files_committed", 0), res.optInt("files_committed", 0),
@@ -1360,9 +1362,12 @@ public final class GitHubIntegrationManager {
                     100, "Pushed commit " + res.optString("short_sha", "") + " to " + res.optString("branch", ""));
             } catch (GitHubApiException ghe) {
                 recordPushFailure(jobId, cleanOwner, ghe.errorCode, ghe.getMessage());
+                prunePushJobsIfNeeded();
             } catch (Exception ex) {
+                ApkBuilderUtils.logWarn("GitHubIntegration", "Async push job failed: " + jobId, ex);
                 String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
                 recordPushFailure(jobId, cleanOwner, "PUSH_FAILED", msg);
+                prunePushJobsIfNeeded();
             }
         });
 
@@ -1371,6 +1376,42 @@ public final class GitHubIntegrationManager {
             .put("push_job_id", jobId)
             .put("status", "RUNNING")
             .put("progress", 2);
+    }
+
+    public static final int MAX_TRACKED_PUSH_JOBS = 64;
+
+    public int getTrackedPushJobCount() {
+        return mPushJobs.size();
+    }
+
+    public void shutdown() {
+        mPushExecutor.shutdownNow();
+    }
+
+    /**
+     * Evicts oldest completed/failed push jobs once the in-memory map exceeds MAX_TRACKED_PUSH_JOBS,
+     * while never evicting currently RUNNING jobs.
+     */
+    private void prunePushJobsIfNeeded() {
+        if (mPushJobs.size() <= MAX_TRACKED_PUSH_JOBS) return;
+        List<Map.Entry<String, JSONObject>> finished = new ArrayList<>();
+        for (Map.Entry<String, JSONObject> e : mPushJobs.entrySet()) {
+            JSONObject v = e.getValue();
+            if (v != null && !"RUNNING".equalsIgnoreCase(v.optString("status", ""))) {
+                finished.add(e);
+            }
+        }
+        finished.sort((a, b) -> {
+            long ta = Math.max(a.getValue().optLong("completed_at", 0L), a.getValue().optLong("started_at", 0L));
+            long tb = Math.max(b.getValue().optLong("completed_at", 0L), b.getValue().optLong("started_at", 0L));
+            return Long.compare(ta, tb);
+        });
+        int toRemove = mPushJobs.size() - MAX_TRACKED_PUSH_JOBS;
+        for (int i = 0; i < finished.size() && toRemove > 0; i++) {
+            if (mPushJobs.remove(finished.get(i).getKey()) != null) {
+                toRemove--;
+            }
+        }
     }
 
     @Nullable

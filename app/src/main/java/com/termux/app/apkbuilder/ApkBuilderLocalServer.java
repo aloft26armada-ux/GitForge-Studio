@@ -50,6 +50,13 @@ public final class ApkBuilderLocalServer {
     public static final String HEADER_AUTH_TOKEN = "X-GitForge-Token";
     public static final String QUERY_AUTH_TOKEN = "gf_token";
     private static final String COOKIE_PREVIEW_TOKEN = "gf_preview_token";
+    public static final int MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024;
+    public static final int MAX_HEADER_LINE_BYTES = 16 * 1024;
+    public static final int MAX_HEADER_COUNT = 128;
+    public static final String STUDIO_CSP_HEADER =
+        "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; " +
+        "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' about:";
     public static final String DEFAULT_DARK_BG_HEX = "#323740";
     public static final String DEFAULT_LIGHT_BG_HEX = "#C7CED8";
     public static final String DEFAULT_DARK_NEON_HEX = "#00F0FF";
@@ -110,9 +117,10 @@ public final class ApkBuilderLocalServer {
     private final LiveAppPreviewManager mLivePreview;
     private final ProotDistroManager mProot;
 
-    private final ExecutorService mClientPool = Executors.newCachedThreadPool();
+    private ExecutorService mClientPool = Executors.newCachedThreadPool();
     private final AtomicBoolean mRunning = new AtomicBoolean(false);
     private final String mSessionToken;
+    private final String mPreviewToken;
     private ServerSocket mServerSocket;
     private Thread mAcceptThread;
     private volatile int mPort = 0;
@@ -130,6 +138,7 @@ public final class ApkBuilderLocalServer {
 
     private ApkBuilderLocalServer(@NonNull Context context) {
         this.mSessionToken = generateSessionToken();
+        this.mPreviewToken = generateSessionToken();
         this.mContext = context;
         this.mDb = ApkBuilderDatabaseHelper.getInstance(context);
         this.mCache = GlobalResourceCacheManager.getInstance(context);
@@ -158,6 +167,9 @@ public final class ApkBuilderLocalServer {
         if (mRunning.get() && mServerSocket != null && !mServerSocket.isClosed() && mPort > 0) {
             return mPort;
         }
+        if (mClientPool == null || mClientPool.isShutdown()) {
+            mClientPool = Executors.newCachedThreadPool();
+        }
         InetAddress loopback = InetAddress.getByName("127.0.0.1");
         try {
             mServerSocket = new ServerSocket(18790, 50, loopback);
@@ -166,11 +178,12 @@ public final class ApkBuilderLocalServer {
         }
         mPort = mServerSocket.getLocalPort();
         mRunning.set(true);
+        final ExecutorService pool = mClientPool;
         mAcceptThread = new Thread(() -> {
             while (mRunning.get() && !mServerSocket.isClosed()) {
                 try {
                     Socket sock = mServerSocket.accept();
-                    mClientPool.execute(() -> handleClient(sock));
+                    pool.execute(() -> handleClient(sock));
                 } catch (IOException ignored) {
                     if (!mRunning.get()) break;
                 }
@@ -189,6 +202,36 @@ public final class ApkBuilderLocalServer {
     @NonNull
     public String getSessionToken() {
         return mSessionToken;
+    }
+
+    @NonNull
+    public String getPreviewToken() {
+        return mPreviewToken;
+    }
+
+    @NonNull
+    public static String buildScopedPreviewUrl(@NonNull String projectId, @NonNull String previewToken,
+                                               @NonNull String relAsset) {
+        String cleanRel = relAsset.replace('\\', '/').replaceAll("^/+", "");
+        return "/api/projects/" + projectId + "/preview-asset/t/" + previewToken + "/" + cleanRel;
+    }
+
+    /**
+     * Validates a read-only scoped preview URL of the form:
+     *   /api/projects/<projectId>/preview-asset/t/<previewToken>/<relAsset>
+     * This token is strictly distinct from the Studio session token and NEVER authorizes
+     * any general /api/* endpoint.
+     */
+    public static boolean isValidScopedPreviewPath(@NonNull String expectedPreviewToken, @Nullable String path) {
+        if (path == null || !path.startsWith("/api/projects/")) return false;
+        String rest = path.substring("/api/projects/".length());
+        int marker = rest.indexOf("/preview-asset/t/");
+        if (marker <= 0) return false;
+        String afterTokenPrefix = rest.substring(marker + "/preview-asset/t/".length());
+        int slash = afterTokenPrefix.indexOf('/');
+        if (slash <= 0 || slash >= afterTokenPrefix.length() - 1) return false;
+        String providedToken = afterTokenPrefix.substring(0, slash);
+        return constantTimeTokenEquals(expectedPreviewToken, providedToken);
     }
 
     @NonNull
@@ -289,11 +332,14 @@ public final class ApkBuilderLocalServer {
         return false;
     }
 
-    public void stopServer() {
+    public synchronized void stopServer() {
         mRunning.set(false);
         try {
             if (mServerSocket != null) mServerSocket.close();
         } catch (IOException ignored) {
+        }
+        if (mClientPool != null && !mClientPool.isShutdown()) {
+            mClientPool.shutdownNow();
         }
     }
 
@@ -317,7 +363,14 @@ public final class ApkBuilderLocalServer {
             InputStream rawIn = new BufferedInputStream(sock.getInputStream());
             OutputStream rawOut = new BufferedOutputStream(sock.getOutputStream());
 
-            String requestLine = readLine(rawIn);
+            String requestLine;
+            try {
+                requestLine = readLine(rawIn);
+            } catch (HeaderTooLargeException htle) {
+                writeJson(rawOut, 431, err(431, "Request Header Fields Too Large"), null);
+                sock.close();
+                return;
+            }
             if (requestLine == null || requestLine.isEmpty()) {
                 sock.close();
                 return;
@@ -332,11 +385,23 @@ public final class ApkBuilderLocalServer {
 
             Map<String, String> headers = new HashMap<>();
             String hdr;
-            while ((hdr = readLine(rawIn)) != null && !hdr.isEmpty()) {
-                int idx = hdr.indexOf(':');
-                if (idx > 0) {
-                    headers.put(hdr.substring(0, idx).trim().toLowerCase(Locale.US), hdr.substring(idx + 1).trim());
+            int headerCount = 0;
+            try {
+                while ((hdr = readLine(rawIn)) != null && !hdr.isEmpty()) {
+                    if (++headerCount > MAX_HEADER_COUNT) {
+                        writeJson(rawOut, 431, err(431, "Too many HTTP headers"), null);
+                        sock.close();
+                        return;
+                    }
+                    int idx = hdr.indexOf(':');
+                    if (idx > 0) {
+                        headers.put(hdr.substring(0, idx).trim().toLowerCase(Locale.US), hdr.substring(idx + 1).trim());
+                    }
                 }
+            } catch (HeaderTooLargeException htle) {
+                writeJson(rawOut, 431, err(431, "Request Header Fields Too Large"), null);
+                sock.close();
+                return;
             }
 
             String path = rawTarget;
@@ -347,6 +412,10 @@ public final class ApkBuilderLocalServer {
                 parseQuery(rawTarget.substring(qIdx + 1), query);
             }
 
+            boolean isPreviewAsset = "GET".equals(method)
+                && path.startsWith("/api/projects/") && path.contains("/preview-asset/");
+            boolean isScopedPreview = isPreviewAsset && isValidScopedPreviewPath(mPreviewToken, path);
+
             String reqHost = headers.get("host");
             String reqOrigin = headers.get("origin");
             if (!isAllowedHostHeader(reqHost, mPort)) {
@@ -354,12 +423,13 @@ public final class ApkBuilderLocalServer {
                 sock.close();
                 return;
             }
-            if (reqOrigin != null && !reqOrigin.isEmpty() && !isAllowedOrigin(reqOrigin, mPort)) {
+            boolean opaqueOriginForScopedPreview = isScopedPreview && reqOrigin != null && "null".equalsIgnoreCase(reqOrigin.trim());
+            if (reqOrigin != null && !reqOrigin.isEmpty() && !opaqueOriginForScopedPreview && !isAllowedOrigin(reqOrigin, mPort)) {
                 writeJson(rawOut, 403, err(403, "Forbidden: cross-origin request blocked"), null);
                 sock.close();
                 return;
             }
-            String allowOrigin = resolveCorsAllowOrigin(reqOrigin, mPort);
+            String allowOrigin = opaqueOriginForScopedPreview ? "null" : resolveCorsAllowOrigin(reqOrigin, mPort);
 
             if ("OPTIONS".equals(method)) {
                 writeResponse(rawOut, 204, "No Content", "text/plain", new byte[0], allowOrigin, null);
@@ -369,9 +439,7 @@ public final class ApkBuilderLocalServer {
 
             // Enforce per-launch session token on ALL /api/* endpoints (prevents cross-app/browser CSRF)
             if (path.startsWith("/api/")) {
-                boolean isPreviewAsset = "GET".equals(method)
-                    && path.startsWith("/api/projects/") && path.contains("/preview-asset/");
-                if (!isAuthorizedRequest(mSessionToken, headers, query, isPreviewAsset)) {
+                if (!isScopedPreview && !isAuthorizedRequest(mSessionToken, headers, query, isPreviewAsset)) {
                     writeJson(rawOut, 401, err(401, "Unauthorized: missing or invalid GitForge session token"), allowOrigin);
                     sock.close();
                     return;
@@ -397,28 +465,49 @@ public final class ApkBuilderLocalServer {
                 sock.close();
                 return;
             }
-            if ("GET".equals(method) && path.startsWith("/api/projects/") && path.contains("/preview-asset/")) {
+            if (isPreviewAsset) {
                 String rest = path.substring("/api/projects/".length());
                 int marker = rest.indexOf("/preview-asset/");
                 if (marker > 0) {
                     String projId = rest.substring(0, marker);
-                    String relAsset = URLDecoder.decode(rest.substring(marker + "/preview-asset/".length()), "UTF-8");
-                    boolean setPreviewCookie = query.containsKey(QUERY_AUTH_TOKEN);
+                    String rawAssetPart = rest.substring(marker + "/preview-asset/".length());
+                    boolean setPreviewCookie = !isScopedPreview && query.containsKey(QUERY_AUTH_TOKEN);
+                    if (isScopedPreview && rawAssetPart.startsWith("t/")) {
+                        int slash = rawAssetPart.indexOf('/', 2);
+                        rawAssetPart = slash > 0 ? rawAssetPart.substring(slash + 1) : "";
+                    }
+                    String relAsset = URLDecoder.decode(rawAssetPart, "UTF-8");
                     serveProjectPreviewAsset(rawOut, projId, relAsset, allowOrigin, setPreviewCookie);
                     sock.close();
                     return;
                 }
             }
 
-            // Read request body
-            int contentLength = 0;
-            try {
-                contentLength = Integer.parseInt(headers.getOrDefault("content-length", "0"));
-            } catch (NumberFormatException ignored) {
+            // Read request body with strict Content-Length validation
+            long contentLength = 0L;
+            String contentLengthHdr = headers.get("content-length");
+            if (contentLengthHdr != null && !contentLengthHdr.isEmpty()) {
+                try {
+                    contentLength = Long.parseLong(contentLengthHdr.trim());
+                } catch (NumberFormatException nfe) {
+                    writeJson(rawOut, 400, err(400, "Invalid Content-Length header"), allowOrigin);
+                    sock.close();
+                    return;
+                }
+                if (contentLength < 0L) {
+                    writeJson(rawOut, 400, err(400, "Invalid negative Content-Length"), allowOrigin);
+                    sock.close();
+                    return;
+                }
+                if (contentLength > MAX_REQUEST_BODY_BYTES) {
+                    writeJson(rawOut, 413, err(413, "Payload Too Large (max " + MAX_REQUEST_BODY_BYTES + " bytes)"), allowOrigin);
+                    sock.close();
+                    return;
+                }
             }
             byte[] bodyBytes = new byte[0];
-            if (contentLength > 0 && contentLength <= 50 * 1024 * 1024) {
-                bodyBytes = readExactly(rawIn, contentLength);
+            if (contentLength > 0L) {
+                bodyBytes = readExactly(rawIn, (int) contentLength);
             }
 
             if (path.startsWith("/api/")) {
@@ -426,7 +515,8 @@ public final class ApkBuilderLocalServer {
                 if (bodyBytes.length > 0) {
                     try {
                         reqBody = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        ApkBuilderUtils.logDebug("ApkBuilderServer", "Ignoring malformed JSON body on " + path, e);
                     }
                 }
                 JSONObject resp = dispatchApi(method, path, query, headers, reqBody);
@@ -440,7 +530,8 @@ public final class ApkBuilderLocalServer {
             // Static studio web UI assets
             serveStaticAsset(rawOut, path, allowOrigin);
             sock.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            ApkBuilderUtils.logDebug("ApkBuilderServer", "Client connection closed with error", e);
             try {
                 sock.close();
             } catch (Exception ignored2) {
@@ -682,7 +773,24 @@ public final class ApkBuilderLocalServer {
                     return BuildScriptManager.revokeScriptTrust(projDir, body.optString("script_path", ""));
                 }
                 if ("GET".equals(method) && "/preview".equals(sub)) {
-                    return mLivePreview.buildLivePreviewState(ownerId, proj);
+                    JSONObject state = mLivePreview.buildLivePreviewState(ownerId, proj);
+                    try {
+                        state.put("preview_token", mPreviewToken);
+                        JSONArray webEntries = state.optJSONArray("web_entries");
+                        if (webEntries != null) {
+                            for (int i = 0; i < webEntries.length(); i++) {
+                                JSONObject entry = webEntries.optJSONObject(i);
+                                if (entry != null) {
+                                    String relName = entry.optString("name", "");
+                                    if (!relName.isEmpty()) {
+                                        entry.put("sandbox_url", buildScopedPreviewUrl(projId, mPreviewToken, relName));
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    return state;
                 }
                 if ("GET".equals(method) && "/preview/logcat".equals(sub)) {
                     String pkg = query.getOrDefault("package", proj.optString("package_name", ""));
@@ -1277,16 +1385,29 @@ public final class ApkBuilderLocalServer {
             : (lower.endsWith(".png") ? "image/png"
             : (lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg"
             : (lower.endsWith(".webp") ? "image/webp" : "application/octet-stream")))))));
-        String extraHeader = setPreviewCookie
-            ? ("Set-Cookie: " + COOKIE_PREVIEW_TOKEN + "=" + mSessionToken + "; HttpOnly; SameSite=Strict; Path=/api/projects/\r\n")
-            : null;
-        try (FileInputStream fis = new FileInputStream(assetFile);
-             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
-            writeResponse(out, 200, "OK", mime, baos.toByteArray(), allowOrigin, extraHeader);
+        StringBuilder hdr = new StringBuilder();
+        hdr.append("HTTP/1.1 200 OK\r\n");
+        hdr.append("Content-Type: ").append(mime).append("\r\n");
+        hdr.append("Content-Length: ").append(assetFile.length()).append("\r\n");
+        hdr.append("Cache-Control: no-store\r\n");
+        hdr.append("X-Content-Type-Options: nosniff\r\n");
+        hdr.append("X-Frame-Options: SAMEORIGIN\r\n");
+        hdr.append("Vary: Origin\r\n");
+        if (allowOrigin != null && !allowOrigin.isEmpty()) {
+            hdr.append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n");
         }
+        if (setPreviewCookie) {
+            hdr.append("Set-Cookie: ").append(COOKIE_PREVIEW_TOKEN).append("=").append(mSessionToken)
+                .append("; HttpOnly; SameSite=Strict; Path=/api/projects/\r\n");
+        }
+        hdr.append("Connection: close\r\n\r\n");
+        out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+        byte[] buf = new byte[16384];
+        try (InputStream is = new BufferedInputStream(new FileInputStream(assetFile))) {
+            int n;
+            while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        out.flush();
     }
 
     private void serveProjectZipDownload(@NonNull OutputStream out, @NonNull String projectId, @NonNull String allowOrigin) throws IOException {
@@ -1307,11 +1428,20 @@ public final class ApkBuilderLocalServer {
         }
     }
 
+    @NonNull
+    public static String sanitizeDownloadFilename(@Nullable String rawName) {
+        if (rawName == null) return "download.bin";
+        String cleaned = rawName.replaceAll("[\\r\\n\\t\"\\\\/\\x00-\\x1F\\x7F]", "_").trim();
+        while (cleaned.startsWith(".")) cleaned = cleaned.substring(1);
+        return cleaned.isEmpty() ? "download.bin" : cleaned;
+    }
+
     private void streamFileDownload(@NonNull OutputStream out, @NonNull File file, @NonNull String mime,
                                     @NonNull String allowOrigin) throws IOException {
+        String safeFilename = sanitizeDownloadFilename(file.getName());
         String hdr = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: " + mime + "\r\n" +
-            "Content-Disposition: attachment; filename=\"" + file.getName() + "\"\r\n" +
+            "Content-Disposition: attachment; filename=\"" + safeFilename + "\"\r\n" +
             "Content-Length: " + file.length() + "\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
             "Vary: Origin\r\n" +
@@ -1359,6 +1489,7 @@ public final class ApkBuilderLocalServer {
         hdr.append("Cache-Control: no-store\r\n");
         hdr.append("X-Content-Type-Options: nosniff\r\n");
         hdr.append("X-Frame-Options: SAMEORIGIN\r\n");
+        hdr.append("Content-Security-Policy: ").append(STUDIO_CSP_HEADER).append("\r\n");
         hdr.append("Vary: Origin\r\n");
         if (allowOrigin != null && !allowOrigin.isEmpty()) {
             hdr.append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n");
@@ -1386,13 +1517,24 @@ public final class ApkBuilderLocalServer {
         return o;
     }
 
+    private static final class HeaderTooLargeException extends IOException {
+        HeaderTooLargeException(String msg) {
+            super(msg);
+        }
+    }
+
     @Nullable
     private static String readLine(@NonNull InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\n') break;
-            if (b != '\r') baos.write(b);
+            if (b != '\r') {
+                if (baos.size() >= MAX_HEADER_LINE_BYTES) {
+                    throw new HeaderTooLargeException("HTTP header line exceeds " + MAX_HEADER_LINE_BYTES + " bytes");
+                }
+                baos.write(b);
+            }
         }
         if (b == -1 && baos.size() == 0) return null;
         return new String(baos.toByteArray(), StandardCharsets.UTF_8);

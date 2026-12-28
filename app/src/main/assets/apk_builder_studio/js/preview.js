@@ -609,7 +609,8 @@ function renderLivePreviewViewport(forceRemount = false) {
     const name = key.slice(4);
     const entry = (r.web_entries || []).find(w => w.name === name);
     if (entry) {
-      vp.innerHTML = `<iframe class="lp-webview-iframe" src="${esc(withAuthToken(`${entry.url}?t=${Date.now()}`))}" sandbox="allow-scripts allow-same-origin allow-forms allow-modals"></iframe>`;
+      const iframeSrc = entry.sandbox_url ? `${entry.sandbox_url}?t=${Date.now()}` : withAuthToken(`${entry.url}?t=${Date.now()}`);
+      vp.innerHTML = `<iframe class="lp-webview-iframe" src="${esc(iframeSrc)}" sandbox="allow-scripts allow-forms allow-modals"></iframe>`;
       return;
     }
   }
@@ -697,17 +698,18 @@ function renderAndroidViewNodeHtml(node, depth) {
     return `<div class="lp-node-container ${isRow ? "lp-node-row" : ""}"${styleAttr}>${childHtml}</div>`;
   }
   if (tag.includes("WebView")) {
-    const firstWeb = (State.lpData && State.lpData.web_entries && State.lpData.web_entries[0]) ? State.lpData.web_entries[0].url : "";
+    const firstWebEntry = (State.lpData && State.lpData.web_entries && State.lpData.web_entries[0]) ? State.lpData.web_entries[0] : null;
+    const firstWeb = firstWebEntry ? (firstWebEntry.sandbox_url || firstWebEntry.url || "") : "";
     const src = firstWeb || (String(attrs.tag || "").startsWith("http") ? attrs.tag : "about:blank");
     if (src === "about:blank") {
       return `<div class="lp-node-card"><div class="mono" style="font-size:11px;color:var(--accent)">WebView (${esc(node.id || "webview")})</div><div class="muted mt-8">Tap <strong>▶ Run Native on Device</strong> for live hardware WebView browsing.</div></div>`;
     }
-    return `<iframe class="lp-webview-iframe" src="${esc(src)}" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>`;
+    return `<iframe class="lp-webview-iframe" src="${esc(src)}" sandbox="allow-scripts allow-forms"></iframe>`;
   }
   if (tag.includes("Switch") || tag.includes("CheckBox") || tag.includes("RadioButton")) {
     const inpType = tag.includes("RadioButton") ? "radio" : "checkbox";
     const lbl = text || node.id || tag;
-    return `<label class="lp-node-toggle"${styleAttr}><input type="${inpType}" onchange="logLivePreviewEvent('Toggled ${esc(lbl)}: ' + this.checked)" /><span>${esc(lbl)}</span></label>`;
+    return `<label class="lp-node-toggle"${styleAttr}><input type="${inpType}" data-lbl="${esc(lbl)}" onchange="logLivePreviewEvent('Toggled ' + this.dataset.lbl + ': ' + this.checked)" /><span>${esc(lbl)}</span></label>`;
   }
   if (tag.includes("ProgressBar")) {
     const pct = Math.max(0, Math.min(100, Number(attrs.progress || 65)));
@@ -715,11 +717,11 @@ function renderAndroidViewNodeHtml(node, depth) {
   }
   if (tag.includes("EditText") || tag.includes("TextInput")) {
     const isPwd = String(attrs.inputType || "").toLowerCase().includes("password");
-    return `<input class="lp-node-input" type="${isPwd ? "password" : "text"}" placeholder="${esc(hint || text || "Enter text...")}" onchange="logLivePreviewEvent('Input #${esc(node.id || "field")} updated')" />`;
+    return `<input class="lp-node-input" type="${isPwd ? "password" : "text"}" placeholder="${esc(hint || text || "Enter text...")}" data-node-id="${esc(node.id || "field")}" onchange="logLivePreviewEvent('Input #' + this.dataset.nodeId + ' updated')" />`;
   }
   if (tag.includes("Button")) {
     const lbl = text || node.id || "Button";
-    return `<button type="button" class="lp-node-btn"${styleAttr} onclick="logLivePreviewEvent('Button clicked: ${esc(lbl)}'); toast('App: ${esc(lbl)}')">${esc(lbl)}</button>`;
+    return `<button type="button" class="lp-node-btn"${styleAttr} data-lbl="${esc(lbl)}" onclick="logLivePreviewEvent('Button clicked: ' + this.dataset.lbl); toast('App: ' + this.dataset.lbl)">${esc(lbl)}</button>`;
   }
   if (tag.includes("TabLayout")) {
     const labels = (text || "Tab 1 | Tab 2 | Tab 3").split("|").map(s => s.trim()).filter(Boolean);
@@ -900,7 +902,7 @@ function renderLivePreviewCrashRecovery(analysis) {
   }
   if (rowEl) {
     rowEl.innerHTML = frames.slice(0, 4).map(f =>
-      `<button type="button" class="crash-frame-chip mono" onclick="jumpToProjectFileLine('${esc(f.path)}', ${Number(f.line || 1)})">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
+      `<button type="button" class="crash-frame-chip mono" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}" onclick="jumpToProjectFileLine(this.dataset.filePath, Number(this.dataset.line || 1))">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
     ).join("");
   }
 }

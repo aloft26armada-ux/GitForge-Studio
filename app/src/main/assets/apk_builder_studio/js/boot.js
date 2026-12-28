@@ -387,7 +387,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const fileSet = new Set(hits.map(h => h.path));
     resEl.innerHTML = hits.length
       ? (`<div class="muted mono" style="font-size:11px;padding:2px 4px">${hits.length} match(es) in ${fileSet.size} file(s)</div>` +
-        hits.map(h => `<div class="tree-row mono" style="font-size:11.5px" onclick="openIdeFile('${esc(h.path)}', false, ${Number(h.line || 1)})"><strong style="color:var(--accent)">${esc(h.path)}:${Number(h.line || 1)}</strong> — ${esc(h.preview)}</div>`).join(""))
+        hits.map(h => `<div class="tree-row mono" style="font-size:11.5px" data-file-path="${esc(h.path)}" data-line="${Number(h.line || 1)}" onclick="openIdeFile(this.dataset.filePath, false, Number(this.dataset.line || 1))"><strong style="color:var(--accent)">${esc(h.path)}:${Number(h.line || 1)}</strong> — ${esc(h.preview)}</div>`).join(""))
       : `<div class="muted mt-8">No matches</div>`;
   };
   document.getElementById("btnIdeClearSearch").onclick = () => {

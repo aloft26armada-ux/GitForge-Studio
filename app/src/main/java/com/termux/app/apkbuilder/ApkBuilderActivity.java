@@ -194,13 +194,9 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
             }
         });
 
-        mWebView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-            } catch (Exception e) {
-                Toast.makeText(this, "Download started: " + url, Toast.LENGTH_SHORT).show();
-            }
-        });
+        mWebView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
+            handleStudioDownload(url, mimetype)
+        );
 
         if (mSandboxDepth == 0) {
             requestNotificationPermissionIfNeeded();
@@ -209,6 +205,142 @@ public final class ApkBuilderActivity extends AppCompatActivity implements ApkSa
         // Since Hybrid APK Builder is the main launcher activity, ensure the embedded Termux
         // bootstrap ($PREFIX) is extracted on first install before starting the build studio.
         TermuxInstaller.setupBootstrapIfNeeded(this, this::startStudioServerAndLoad);
+    }
+
+    /**
+     * Removes any GitForge loopback session token (`gf_token`) from a URL's query string or fragment
+     * so session credentials are never leaked to external browsers, intents, or toasts.
+     */
+    @NonNull
+    public static String stripAuthTokenFromUrl(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "";
+        String base = rawUrl;
+        String fragment = "";
+        int hashIdx = base.indexOf('#');
+        if (hashIdx >= 0) {
+            fragment = base.substring(hashIdx + 1);
+            base = base.substring(0, hashIdx);
+        }
+        String query = "";
+        int qIdx = base.indexOf('?');
+        if (qIdx >= 0) {
+            query = base.substring(qIdx + 1);
+            base = base.substring(0, qIdx);
+        }
+        String cleanQuery = stripTokenParamPairs(query);
+        String cleanFrag = stripTokenParamPairs(fragment);
+        StringBuilder out = new StringBuilder(base);
+        if (!cleanQuery.isEmpty()) out.append('?').append(cleanQuery);
+        if (!cleanFrag.isEmpty()) out.append('#').append(cleanFrag);
+        return out.toString();
+    }
+
+    @NonNull
+    private static String stripTokenParamPairs(@NonNull String raw) {
+        if (raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String part : raw.split("&")) {
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            String key = eq >= 0 ? part.substring(0, eq) : part;
+            if (ApkBuilderLocalServer.QUERY_AUTH_TOKEN.equalsIgnoreCase(key.trim())) {
+                continue;
+            }
+            if (sb.length() > 0) sb.append('&');
+            sb.append(part);
+        }
+        return sb.toString();
+    }
+
+    private void handleStudioDownload(@Nullable String rawUrl, @Nullable String mimeType) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String host = uri.getHost();
+            String path = uri.getPath() != null ? uri.getPath() : "";
+            if ("127.0.0.1".equals(host) || "localhost".equals(host)) {
+                // Handle local Studio downloads in-process via FileProvider so gf_token is never
+                // sent to an external browser or downloader app.
+                if (path.startsWith("/api/artifacts/") && path.endsWith("/download")) {
+                    final String artId = path.substring("/api/artifacts/".length(), path.length() - "/download".length());
+                    mInlineMountExecutor.execute(() -> exportLocalArtifactViaFileProvider(artId, mimeType));
+                    return;
+                }
+                if (path.startsWith("/api/projects/") && path.endsWith("/export-zip")) {
+                    final String projId = path.substring("/api/projects/".length(), path.length() - "/export-zip".length());
+                    mInlineMountExecutor.execute(() -> exportLocalProjectZipViaFileProvider(projId));
+                    return;
+                }
+                Toast.makeText(this, "Blocked external launch of local Studio URL", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String safeUrl = stripAuthTokenFromUrl(rawUrl);
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)));
+        } catch (Exception e) {
+            ApkBuilderUtils.logWarn("ApkBuilderActivity", "Download dispatch failed", e);
+            Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void exportLocalArtifactViaFileProvider(@NonNull String artifactId, @Nullable String mimeType) {
+        try {
+            JSONObject art = ApkBuilderDatabaseHelper.getInstance(this)
+                .getArtifact(artifactId, ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID);
+            if (art == null) {
+                runOnUiThread(() -> Toast.makeText(this, "Artifact not found", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            File file = new File(art.optString("storage_location", ""));
+            if (!file.isFile()) {
+                runOnUiThread(() -> Toast.makeText(this, "Artifact file missing on disk", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            String effectiveMime = (mimeType != null && !mimeType.isEmpty())
+                ? mimeType : "application/vnd.android.package-archive";
+            shareLocalFileViaFileProvider(file, effectiveMime, "Save / Share Build Artifact");
+        } catch (Exception e) {
+            ApkBuilderUtils.logWarn("ApkBuilderActivity", "Artifact export failed", e);
+            runOnUiThread(() -> Toast.makeText(this, "Export failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private void exportLocalProjectZipViaFileProvider(@NonNull String projectId) {
+        try {
+            JSONObject proj = ApkBuilderDatabaseHelper.getInstance(this)
+                .getProject(projectId, ApkBuilderDatabaseHelper.DEFAULT_OWNER_ID);
+            if (proj == null) {
+                runOnUiThread(() -> Toast.makeText(this, "Project not found", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            File dir = new File(proj.optString("source_location", ""));
+            String safeName = proj.optString("name", "project").replaceAll("[^A-Za-z0-9._-]", "_");
+            File outZip = new File(getCacheDir(), safeName + "-source.zip");
+            new ProjectManagerAndScaffolder(this).exportProjectSourceZip(dir, outZip);
+            shareLocalFileViaFileProvider(outZip, "application/zip", "Save / Share Project ZIP");
+        } catch (Exception e) {
+            ApkBuilderUtils.logWarn("ApkBuilderActivity", "Project ZIP export failed", e);
+            runOnUiThread(() -> Toast.makeText(this, "ZIP export failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private void shareLocalFileViaFileProvider(@NonNull File file, @NonNull String mimeType, @NonNull String title) {
+        final String authority = getPackageName() + ".apkbuilder.fileprovider";
+        final Uri contentUri = FileProvider.getUriForFile(this, authority, file);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType(mimeType);
+                share.putExtra(Intent.EXTRA_STREAM, contentUri);
+                share.putExtra(Intent.EXTRA_TITLE, file.getName());
+                share.setClipData(ClipData.newRawUri(file.getName(), contentUri));
+                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(share, title));
+            } catch (Exception e) {
+                ApkBuilderUtils.logWarn("ApkBuilderActivity", "FileProvider share failed", e);
+                Toast.makeText(this, "Could not open share sheet: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void startStudioServerAndLoad() {

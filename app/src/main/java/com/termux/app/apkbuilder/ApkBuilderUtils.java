@@ -4,6 +4,7 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -42,7 +43,7 @@ import javax.crypto.spec.SecretKeySpec;
  * Shared low-level utilities for GitForge Studio's APK Builder subsystem.
  * Consolidates hashing, file I/O, relative pathing, safe JSON parsing, truncation,
  * secret redaction, AES-256-GCM Secret Vault, ZIP Central Directory locator,
- * Android build-tool lookup, and Termux native Git helpers into one authoritative class.
+ * Android build-tool lookup, structured logging, and Termux native Git helpers.
  */
 public final class ApkBuilderUtils {
 
@@ -62,6 +63,36 @@ public final class ApkBuilderUtils {
     }
 
     private ApkBuilderUtils() {
+    }
+
+    /**
+     * Safe structured warning logger that never throws on pure-JVM unit tests where android.util.Log is stubbed.
+     */
+    public static void logWarn(@NonNull String tag, @NonNull String message, @Nullable Throwable t) {
+        try {
+            if (t != null) {
+                Log.w(tag, message, t);
+            } else {
+                Log.w(tag, message);
+            }
+        } catch (Throwable ignored) {
+            // Pure-JVM stub fallback
+        }
+    }
+
+    /**
+     * Safe structured debug logger that never throws on pure-JVM unit tests where android.util.Log is stubbed.
+     */
+    public static void logDebug(@NonNull String tag, @NonNull String message, @Nullable Throwable t) {
+        try {
+            if (t != null) {
+                Log.d(tag, message, t);
+            } else {
+                Log.d(tag, message);
+            }
+        } catch (Throwable ignored) {
+            // Pure-JVM stub fallback
+        }
     }
 
     @NonNull

@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -295,6 +296,7 @@ public final class AiAgentOrchestrator {
         fresh.maxStepsPerTurn = mDefaultMaxStepsPerTurn;
         fresh.maxTokensPerTurn = mDefaultMaxTokensPerTurn;
         mSessions.put(newId, fresh);
+        pruneIdleCachedSessions(newId);
         persistSession(fresh);
         return serializeSession(fresh);
     }
@@ -907,6 +909,11 @@ public final class AiAgentOrchestrator {
                         .replace('\\', '/').replaceAll("^/+", "");
                     if (!url.startsWith("https://") && !url.startsWith("http://")) {
                         return res.put("ok", false).put("output", "download_file requires an http:// or https:// 'url'. Received keys: " + listJsonKeys(args));
+                    }
+                    try {
+                        validateDownloadUrl(url, false);
+                    } catch (IOException ssrfErr) {
+                        return res.put("ok", false).put("output", ssrfErr.getMessage());
                     }
                     if (destPath.isEmpty()) {
                         return res.put("ok", false).put("output", "download_file requires 'dest_path' inside the project. Received keys: " + listJsonKeys(args));
@@ -1614,8 +1621,38 @@ public final class AiAgentOrchestrator {
         created.maxStepsPerTurn = mDefaultMaxStepsPerTurn;
         created.maxTokensPerTurn = mDefaultMaxTokensPerTurn;
         mSessions.put(newId, created);
+        pruneIdleCachedSessions(newId);
         persistSession(created);
         return created;
+    }
+
+    public static final int MAX_CACHED_SESSIONS = 32;
+
+    public int getInMemorySessionCount() {
+        return mSessions.size();
+    }
+
+    /**
+     * Evicts oldest idle (non-running, no pending approval) sessions from the in-memory cache
+     * when it exceeds MAX_CACHED_SESSIONS. Sessions remain persisted in SQLite and rehydrate on demand.
+     */
+    private void pruneIdleCachedSessions(@Nullable String keepSessionId) {
+        if (mSessions.size() <= MAX_CACHED_SESSIONS) return;
+        List<AgentSession> candidates = new ArrayList<>();
+        for (AgentSession s : mSessions.values()) {
+            if (s == null) continue;
+            if (keepSessionId != null && keepSessionId.equals(s.sessionId)) continue;
+            if ("IDLE".equalsIgnoreCase(s.status) && s.pendingApproval == null && s.activeProcess.get() == null) {
+                candidates.add(s);
+            }
+        }
+        candidates.sort(Comparator.comparingLong(s -> s.updatedAt));
+        int toRemove = mSessions.size() - MAX_CACHED_SESSIONS;
+        for (int i = 0; i < candidates.size() && toRemove > 0; i++) {
+            if (mSessions.remove(candidates.get(i).sessionId) != null) {
+                toRemove--;
+            }
+        }
     }
 
     @Nullable
@@ -1653,7 +1690,8 @@ public final class AiAgentOrchestrator {
                 JSONObject item = tl.optJSONObject(i);
                 if (item != null) s.timeline.add(item);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            ApkBuilderUtils.logWarn("AiAgent", "Failed to parse persisted timeline for session " + sid, e);
         }
         try {
             JSONArray hist = new JSONArray(row.optString("llm_history_json", "[]"));
@@ -1661,9 +1699,11 @@ public final class AiAgentOrchestrator {
                 JSONObject item = hist.optJSONObject(i);
                 if (item != null) s.llmHistory.add(item);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            ApkBuilderUtils.logWarn("AiAgent", "Failed to parse persisted llm_history for session " + sid, e);
         }
         mSessions.put(sid, s);
+        pruneIdleCachedSessions(sid);
         return s;
     }
 
@@ -1975,7 +2015,88 @@ public final class AiAgentOrchestrator {
         }
     }
 
+    public static boolean isBlockedDownloadHost(@Nullable String rawHost) {
+        if (rawHost == null) return true;
+        String host = rawHost.trim().toLowerCase(Locale.US);
+        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+            host = host.substring(1, host.length() - 1);
+        }
+        if (host.isEmpty()) return true;
+        if ("localhost".equals(host)
+                || host.endsWith(".localhost")
+                || host.endsWith(".local")
+                || "ip6-localhost".equals(host)
+                || "ip6-loopback".equals(host)
+                || "metadata.google.internal".equals(host)
+                || "0.0.0.0".equals(host)
+                || "::1".equals(host)
+                || "::".equals(host)) {
+            return true;
+        }
+        // IPv4-mapped IPv6 literals (e.g., ::ffff:127.0.0.1)
+        if (host.startsWith("::ffff:")) {
+            return isBlockedDownloadHost(host.substring("::ffff:".length()));
+        }
+        // Unique local / link-local IPv6 literals
+        if (host.contains(":") && (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80"))) {
+            return true;
+        }
+        // IPv4 literal checks (loopback, RFC1918, link-local, 0.0.0.0/8, CGNAT 100.64.0.0/10)
+        if (host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+            String[] oct = host.split("\\.");
+            try {
+                int a = Integer.parseInt(oct[0]);
+                int b = Integer.parseInt(oct[1]);
+                if (a == 0 || a == 10 || a == 127) return true;
+                if (a == 169 && b == 254) return true;
+                if (a == 192 && b == 168) return true;
+                if (a == 172 && b >= 16 && b <= 31) return true;
+                if (a == 100 && b >= 64 && b <= 127) return true;
+            } catch (NumberFormatException ignored) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Validates that a download URL targets a public HTTP(S) host (blocks loopback, link-local,
+     * metadata, and private-network SSRF targets). When resolveDns is true, resolves the hostname
+     * and verifies every returned IP address is public.
+     */
+    @NonNull
+    public static URL validateDownloadUrl(@NonNull String urlStr, boolean resolveDns) throws IOException {
+        URL url = new URL(urlStr);
+        String proto = url.getProtocol() != null ? url.getProtocol().toLowerCase(Locale.US) : "";
+        if (!"http".equals(proto) && !"https".equals(proto)) {
+            throw new IOException("Blocked download URL scheme (only http/https allowed): " + proto);
+        }
+        String host = url.getHost();
+        if (isBlockedDownloadHost(host)) {
+            throw new IOException("Blocked download target host (loopback/private/internal address not allowed): " + host);
+        }
+        if (resolveDns) {
+            InetAddress[] addrs = InetAddress.getAllByName(host);
+            if (addrs == null || addrs.length == 0) {
+                throw new IOException("Could not resolve host: " + host);
+            }
+            for (InetAddress addr : addrs) {
+                if (addr.isLoopbackAddress()
+                        || addr.isAnyLocalAddress()
+                        || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress()
+                        || addr.isMulticastAddress()
+                        || isBlockedDownloadHost(addr.getHostAddress())) {
+                    throw new IOException("Blocked download target IP (loopback/private/internal): " + host);
+                }
+            }
+        }
+        return url;
+    }
+
     public static final class DefaultHttpFileDownloader implements FileDownloader {
+        private static final int MAX_REDIRECTS = 5;
+
         @NonNull
         @Override
         public JSONObject downloadTo(@NonNull String urlStr, @NonNull File destFile) throws Exception {
@@ -1984,16 +2105,43 @@ public final class AiAgentOrchestrator {
                 //noinspection ResultOfMethodCallIgnored
                 parent.mkdirs();
             }
-            HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            try {
-                conn.setInstanceFollowRedirects(true);
+            String currentUrl = urlStr;
+            HttpURLConnection conn = null;
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                URL validated = validateDownloadUrl(currentUrl, true);
+                conn = (HttpURLConnection) validated.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20_000);
                 conn.setReadTimeout(90_000);
-                conn.setRequestProperty("User-Agent", "Hybrid-APK-Studio-Android");
+                conn.setRequestProperty("User-Agent", "GitForge-Studio-Android");
                 int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    throw new IOException("HTTP " + code + " downloading " + urlStr);
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307 || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new IOException("Redirect without Location header from " + currentUrl);
+                    }
+                    if (hop == MAX_REDIRECTS) {
+                        throw new IOException("Too many redirects downloading " + urlStr);
+                    }
+                    currentUrl = new URL(validated, location.trim()).toString();
+                    continue;
                 }
+                if (code < 200 || code >= 300) {
+                    conn.disconnect();
+                    throw new IOException("HTTP " + code + " downloading " + currentUrl);
+                }
+                break;
+            }
+            if (conn == null) {
+                throw new IOException("Failed to open connection for " + urlStr);
+            }
+            boolean completed = false;
+            try {
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 long total = 0L;
                 try (InputStream is = new BufferedInputStream(conn.getInputStream(), 32768);
@@ -2010,6 +2158,7 @@ public final class AiAgentOrchestrator {
                     }
                     os.flush();
                 }
+                completed = true;
                 byte[] digest = md.digest();
                 StringBuilder hex = new StringBuilder();
                 for (byte b : digest) hex.append(String.format(Locale.US, "%02x", b & 0xff));
@@ -2018,6 +2167,10 @@ public final class AiAgentOrchestrator {
                     .put("sha256", hex.toString());
             } finally {
                 conn.disconnect();
+                if (!completed && destFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    destFile.delete();
+                }
             }
         }
     }

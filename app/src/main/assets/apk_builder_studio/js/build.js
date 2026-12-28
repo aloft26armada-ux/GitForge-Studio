@@ -308,7 +308,7 @@ function renderBuildErrorFrames(analysis) {
     if (frames.length) {
       row.style.display = "flex";
       row.innerHTML = frames.slice(0, 4).map(f =>
-        `<button type="button" class="crash-frame-chip mono" onclick="jumpToProjectFileLine('${esc(f.path)}', ${Number(f.line || 1)})">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
+        `<button type="button" class="crash-frame-chip mono" data-file-path="${esc(f.path)}" data-line="${Number(f.line || 1)}" onclick="jumpToProjectFileLine(this.dataset.filePath, Number(this.dataset.line || 1))">📍 ${esc(f.path)}:${Number(f.line || 1)}</button>`
       ).join("");
     } else {
       row.style.display = "none";

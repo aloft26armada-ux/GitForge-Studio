@@ -107,7 +107,7 @@ async function loadTemplates() {
         </div>
       </div>
       <p class="muted">${esc(t.description)}</p>
-      <button class="btn btn-primary btn-sm" onclick="createFromTemplate('${esc(t.id)}','${esc(t.title)}','${esc(t.language)}','${esc(t.ui_framework)}')">Use Template</button>
+      <button class="btn btn-primary btn-sm" data-tpl-id="${esc(t.id)}" data-tpl-title="${esc(t.title)}" data-tpl-lang="${esc(t.language)}" data-tpl-ui="${esc(t.ui_framework)}" onclick="createFromTemplate(this.dataset.tplId, this.dataset.tplTitle, this.dataset.tplLang, this.dataset.tplUi)">Use Template</button>
     </div>`;
   }).join("");
 }

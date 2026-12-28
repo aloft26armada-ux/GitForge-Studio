@@ -17,6 +17,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -1414,7 +1415,7 @@ public class HybridApkBuilderAcceptanceTest {
     public void test25_clearAllBuiltApksAndBuildHistoryWithOwnerIsolation() throws Exception {
         ApkBuildOrchestrator orch = new ApkBuildOrchestrator(
             mCtx, mDb, mCache,
-            new ResourceDownloaderAndProvisioner(mDb, mCache, createRecordingTransport(new AtomicInteger(0), 0)),
+            new ResourceDownloaderAndProvisioner(mDb, mCache, createRecordingTransport(new AtomicInteger(0), 0), 2),
             mSigning,
             createMockGradleBackend(new AtomicBoolean(false), new AtomicInteger(0))
         );
@@ -1440,17 +1441,17 @@ public class HybridApkBuilderAcceptanceTest {
         File apkA2 = createValidSyntheticApk(new File(mArtifactsRoot, "job_clear_a2"), "app-a2.apk");
         File apkB1 = createValidSyntheticApk(new File(mArtifactsRoot, "job_clear_b1"), "app-b1.apk");
 
-        mDb.saveArtifact(new JSONObject()
+        mDb.insertArtifact(new JSONObject()
             .put("id", "art_a1").put("build_job_id", "job_clear_a1").put("project_id", projA.getString("id"))
             .put("owner_id", "owner_a").put("artifact_type", "apk").put("storage_location", apkA1.getAbsolutePath())
             .put("file_size", apkA1.length()).put("sha256", "sha1").put("verification_status", "VERIFIED")
             .put("metadata", new JSONObject()).put("created_at", System.currentTimeMillis()));
-        mDb.saveArtifact(new JSONObject()
+        mDb.insertArtifact(new JSONObject()
             .put("id", "art_a2").put("build_job_id", "job_clear_a2").put("project_id", projA.getString("id"))
             .put("owner_id", "owner_a").put("artifact_type", "apk").put("storage_location", apkA2.getAbsolutePath())
             .put("file_size", apkA2.length()).put("sha256", "sha2").put("verification_status", "VERIFIED")
             .put("metadata", new JSONObject()).put("created_at", System.currentTimeMillis()));
-        mDb.saveArtifact(new JSONObject()
+        mDb.insertArtifact(new JSONObject()
             .put("id", "art_b1").put("build_job_id", "job_clear_b1").put("project_id", projB.getString("id"))
             .put("owner_id", "owner_b").put("artifact_type", "apk").put("storage_location", apkB1.getAbsolutePath())
             .put("file_size", apkB1.length()).put("sha256", "shab").put("verification_status", "VERIFIED")
@@ -2110,10 +2111,14 @@ public class HybridApkBuilderAcceptanceTest {
                     + "\"tool_calls\":[],"
                     + "\"final_response\":\"Ubuntu PRoot is ready with Chromium (--no-sandbox) and embedded X11 VirGL launched.\"}";
             }
-            JSONObject resp = new JSONObject()
-                .put("choices", new org.json.JSONArray().put(
-                    new JSONObject().put("message", new JSONObject().put("content", replyJson))));
-            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+            try {
+                JSONObject resp = new JSONObject()
+                    .put("choices", new org.json.JSONArray().put(
+                        new JSONObject().put("message", new JSONObject().put("content", replyJson))));
+                return new AiAppAssistantEngine.HttpResponse(200, resp.toString(), java.util.Collections.emptyMap());
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
         };
 
         AiAgentOrchestrator.ShellRunner mockShell = (workDir, command, timeoutSec, cancelFlag, procRef) -> {
@@ -2521,11 +2526,15 @@ public class HybridApkBuilderAcceptanceTest {
                 replyJson = "{\"thought\":\"Verified mutation.\",\"tool_calls\":[],"
                     + "\"final_response\":\"Updated hello.txt and verified.\"}";
             }
-            JSONObject resp = new JSONObject()
-                .put("choices", new org.json.JSONArray().put(
-                    new JSONObject().put("message", new JSONObject().put("content", replyJson))))
-                .put("usage", new JSONObject().put("prompt_tokens", 120).put("completion_tokens", 45));
-            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+            try {
+                JSONObject resp = new JSONObject()
+                    .put("choices", new org.json.JSONArray().put(
+                        new JSONObject().put("message", new JSONObject().put("content", replyJson))))
+                    .put("usage", new JSONObject().put("prompt_tokens", 120).put("completion_tokens", 45));
+                return new AiAppAssistantEngine.HttpResponse(200, resp.toString(), java.util.Collections.emptyMap());
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
         };
         AiAgentOrchestrator.ShellRunner mockShell = (workDir, cmd, timeout, cancel, procRef) ->
             new AiAgentOrchestrator.ShellResult(0, "audit-ok\n", false);
@@ -2584,11 +2593,15 @@ public class HybridApkBuilderAcceptanceTest {
         // 5. Verify Turn Token Budget enforces cap and stops runaway loops gracefully
         AiAppAssistantEngine.AiHttpClient loopingLlm = (method, url, headers, body) -> {
             String replyJson = "{\"thought\":\"Keep looping\",\"tool_calls\":[{\"tool\":\"list_files\",\"args\":{}}],\"final_response\":\"\"}";
-            JSONObject resp = new JSONObject()
-                .put("choices", new org.json.JSONArray().put(
-                    new JSONObject().put("message", new JSONObject().put("content", replyJson))))
-                .put("usage", new JSONObject().put("prompt_tokens", 1000).put("completion_tokens", 500));
-            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+            try {
+                JSONObject resp = new JSONObject()
+                    .put("choices", new org.json.JSONArray().put(
+                        new JSONObject().put("message", new JSONObject().put("content", replyJson))))
+                    .put("usage", new JSONObject().put("prompt_tokens", 1000).put("completion_tokens", 500));
+                return new AiAppAssistantEngine.HttpResponse(200, resp.toString(), java.util.Collections.emptyMap());
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
         };
         AiAppAssistantEngine aiBudget = new AiAppAssistantEngine(mCtx, mDb, mProjects, mCache, mKeysRoot, loopingLlm);
         AiAgentOrchestrator orchBudget = new AiAgentOrchestrator(mCtx, mDb, mProjects, aiBudget, mockShell, mockDl);
@@ -2801,10 +2814,14 @@ public class HybridApkBuilderAcceptanceTest {
         AiAppAssistantEngine.AiHttpClient capturingLlm = (method, url, headers, body) -> {
             capturedBody.set(body);
             String replyJson = "{\"thought\":\"Applied skill guidance.\",\"tool_calls\":[],\"final_response\":\"Ready.\"}";
-            JSONObject resp = new JSONObject()
-                .put("choices", new org.json.JSONArray().put(
-                    new JSONObject().put("message", new JSONObject().put("content", replyJson))));
-            return new AiAppAssistantEngine.HttpResult(200, resp.toString());
+            try {
+                JSONObject resp = new JSONObject()
+                    .put("choices", new org.json.JSONArray().put(
+                        new JSONObject().put("message", new JSONObject().put("content", replyJson))));
+                return new AiAppAssistantEngine.HttpResponse(200, resp.toString(), java.util.Collections.emptyMap());
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
         };
         AiAgentOrchestrator.ShellRunner noopShell = (wd, c, t, cf, pr) -> new AiAgentOrchestrator.ShellResult(0, "", false);
         AiAgentOrchestrator.FileDownloader noopDl = (u, d) -> new JSONObject().put("size_bytes", 0).put("sha256", "");
@@ -3231,5 +3248,181 @@ public class HybridApkBuilderAcceptanceTest {
         File nested = new File(base, "app/src/main/Main.kt");
         ProjectManagerAndScaffolder.writeText(nested, "fun main() {}\n");
         assertEquals("app/src/main/Main.kt", ApkBuilderUtils.getRelativePath(base, nested));
+    }
+
+    @Test
+    public void test57_securityHardeningSandboxCspSsrfAndDeadAssetRemoval() throws Exception {
+        android.content.res.AssetManager am = mCtx.getAssets();
+
+        // 1. Orphaned monolithic app.js must no longer be bundled in APK assets
+        boolean legacyAppJsExists = false;
+        try (java.io.InputStream ignored = am.open("apk_builder_studio/app.js")) {
+            legacyAppJsExists = true;
+        } catch (IOException expected) {
+            legacyAppJsExists = false;
+        }
+        assertFalse("Orphaned apk_builder_studio/app.js must be removed", legacyAppJsExists);
+
+        // 2. Preview iframes must NEVER combine allow-scripts + allow-same-origin
+        String previewJs = readAssetText(am, "apk_builder_studio/js/preview.js");
+        assertFalse("Preview iframe must not combine allow-scripts and allow-same-origin",
+            previewJs.contains("allow-same-origin"));
+        assertTrue("Preview iframe must keep sandbox allow-scripts",
+            previewJs.contains("sandbox=\"allow-scripts allow-forms"));
+
+        // 3. Frontend esc() must escape single quotes too
+        String coreJs = readAssetText(am, "apk_builder_studio/js/core.js");
+        assertTrue("esc() must escape single quotes", coreJs.contains("&#39;"));
+
+        // 4. Scoped read-only preview token path validation & filename sanitization & CSP header
+        String previewTok = ApkBuilderLocalServer.generateSessionToken();
+        String otherTok = ApkBuilderLocalServer.generateSessionToken();
+        String scopedUrl = ApkBuilderLocalServer.buildScopedPreviewUrl("proj_1", previewTok, "index.html");
+        assertEquals("/api/projects/proj_1/preview-asset/t/" + previewTok + "/index.html", scopedUrl);
+        assertTrue(ApkBuilderLocalServer.isValidScopedPreviewPath(previewTok, scopedUrl));
+        assertFalse(ApkBuilderLocalServer.isValidScopedPreviewPath(otherTok, scopedUrl));
+        assertFalse(ApkBuilderLocalServer.isValidScopedPreviewPath(previewTok, "/api/projects/proj_1/preview-asset/index.html"));
+        assertFalse(ApkBuilderLocalServer.isValidScopedPreviewPath(previewTok, "/api/projects/proj_1/files"));
+
+        assertEquals("app-debug.apk", ApkBuilderLocalServer.sanitizeDownloadFilename("app-debug.apk"));
+        String sanitized = ApkBuilderLocalServer.sanitizeDownloadFilename("evil\"\r\nX-Injected: 1/foo.apk");
+        assertFalse(sanitized.contains("\""));
+        assertFalse(sanitized.contains("\r"));
+        assertFalse(sanitized.contains("\n"));
+        assertFalse(sanitized.contains("/"));
+        assertEquals("download.bin", ApkBuilderLocalServer.sanitizeDownloadFilename("..."));
+        assertTrue(ApkBuilderLocalServer.STUDIO_CSP_HEADER.contains("object-src 'none'"));
+        assertTrue(ApkBuilderLocalServer.STUDIO_CSP_HEADER.contains("frame-ancestors 'self'"));
+
+        // 5. AI download_file SSRF host & URL validation
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("localhost"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("127.0.0.1"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("::1"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("[::1]"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("169.254.169.254"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("10.0.0.5"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("192.168.1.1"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("172.16.0.1"));
+        assertTrue(AiAgentOrchestrator.isBlockedDownloadHost("metadata.google.internal"));
+        assertFalse(AiAgentOrchestrator.isBlockedDownloadHost("example.com"));
+        assertFalse(AiAgentOrchestrator.isBlockedDownloadHost("repo1.maven.org"));
+
+        assertNotNull(AiAgentOrchestrator.validateDownloadUrl("https://repo1.maven.org/maven2/test.jar", false));
+        String[] blockedUrls = new String[]{
+            "http://127.0.0.1:18790/api/projects",
+            "http://localhost:18790/api/settings",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.0.1/admin",
+            "file:///etc/passwd"
+        };
+        for (String badUrl : blockedUrls) {
+            boolean threw = false;
+            try {
+                AiAgentOrchestrator.validateDownloadUrl(badUrl, false);
+            } catch (IOException expected) {
+                threw = true;
+            }
+            assertTrue("Expected SSRF URL to be blocked: " + badUrl, threw);
+        }
+    }
+
+    @Test
+    public void test58_reliabilityDbCascadeMigrationsTokenStripAndBoundedCaches() throws Exception {
+        // 1. Download URL auth token stripping (query & fragment)
+        assertEquals("https://example.com/app.apk",
+            ApkBuilderActivity.stripAuthTokenFromUrl("https://example.com/app.apk?gf_token=secret123"));
+        assertEquals("https://example.com/app.apk?v=2&dl=1",
+            ApkBuilderActivity.stripAuthTokenFromUrl("https://example.com/app.apk?v=2&gf_token=secret123&dl=1"));
+        assertEquals("http://127.0.0.1:18790/#build",
+            ApkBuilderActivity.stripAuthTokenFromUrl("http://127.0.0.1:18790/#build&gf_token=secret123"));
+        assertEquals("https://example.com/clean",
+            ApkBuilderActivity.stripAuthTokenFromUrl("https://example.com/clean"));
+
+        // 2. Safe structured logging helpers never throw in JVM/Robolectric
+        ApkBuilderUtils.logWarn("TestTag", "sample warning", new RuntimeException("test"));
+        ApkBuilderUtils.logDebug("TestTag", "sample debug", null);
+
+        // 3. Idempotent schema migration helpers (hasColumn & addColumnIfMissing)
+        android.database.sqlite.SQLiteDatabase wdb = mDb.getWritableDatabase();
+        assertTrue(ApkBuilderDatabaseHelper.hasColumn(wdb, "PROJECT", "package_name"));
+        assertFalse(ApkBuilderDatabaseHelper.hasColumn(wdb, "PROJECT", "nonexistent_col_xyz"));
+        assertTrue(ApkBuilderDatabaseHelper.addColumnIfMissing(wdb, "PROJECT", "test_extra_flag", "INTEGER NOT NULL DEFAULT 0"));
+        assertFalse("Second addColumnIfMissing call must be a no-op",
+            ApkBuilderDatabaseHelper.addColumnIfMissing(wdb, "PROJECT", "test_extra_flag", "INTEGER NOT NULL DEFAULT 0"));
+        assertFalse("Invalid table/column names must be rejected",
+            ApkBuilderDatabaseHelper.addColumnIfMissing(wdb, "PROJECT; DROP TABLE PROJECT;--", "bad", "TEXT"));
+
+        // 4. Atomic cascading project delete removes dependent jobs, artifacts, sessions, audits & checkpoints while preserving signing configs
+        String owner = "cascade_owner";
+        JSONObject proj = mProjects.createProject(owner, "CascadeApp", "com.demo.cascade", "kotlin", "xml", "kotlin_xml", null);
+        String projId = proj.getString("id");
+        String jobId = "bld_cascade_1";
+        mDb.createBuildJob(jobId, projId, owner, "debug", "apk", "/tmp/cascade.log");
+        mDb.insertArtifact(new JSONObject()
+            .put("id", "art_cascade_1")
+            .put("build_job_id", jobId)
+            .put("project_id", projId)
+            .put("owner_id", owner)
+            .put("artifact_type", "apk")
+            .put("storage_location", "/tmp/cascade.apk")
+            .put("file_size", 1234L)
+            .put("sha256", "abc")
+            .put("verification_status", "VERIFIED"));
+        mDb.upsertSigningConfig(new JSONObject()
+            .put("id", "ks_cascade_keep")
+            .put("owner_id", owner)
+            .put("project_id", projId)
+            .put("secure_keystore_reference", "/tmp/keep.p12")
+            .put("key_alias", "release"));
+        mDb.upsertAgentSession(new JSONObject()
+            .put("session_id", "aisess_cascade_1")
+            .put("owner_id", owner)
+            .put("project_id", projId)
+            .put("title", "Cascade Session"));
+        mDb.insertAgentAuditEntry(new JSONObject()
+            .put("id", "aud_cascade_1")
+            .put("session_id", "aisess_cascade_1")
+            .put("owner_id", owner)
+            .put("project_id", projId)
+            .put("tool_name", "read_file")
+            .put("status", "DONE"));
+        mDb.upsertAgentCheckpoint("batch_cascade_1", "aisess_cascade_1", owner, projId, "{}");
+
+        assertTrue(mDb.deleteProject(projId, owner));
+        assertNull(mDb.getProject(projId, owner));
+        assertTrue("Build jobs must be cascade-deleted with project", mDb.listBuildJobs(projId, owner, 10).isEmpty());
+        assertTrue("Build artifacts must be cascade-deleted with project", mDb.listArtifacts(projId, owner).isEmpty());
+        assertNull("Agent sessions must be cascade-deleted with project", mDb.getAgentSession("aisess_cascade_1", owner));
+        assertTrue("Agent audit logs must be cascade-deleted with project", mDb.listAgentAuditLogs(owner, "aisess_cascade_1", 10).isEmpty());
+        assertNull("Agent checkpoints must be cascade-deleted with project", mDb.getAgentCheckpoint("batch_cascade_1", "aisess_cascade_1", owner));
+        assertNotNull("Signing configs must be preserved across project deletion", mDb.getSigningConfigById("ks_cascade_keep", owner));
+
+        // 5. Bounded in-memory AI session cache evicts oldest idle sessions while keeping them persisted in SQLite
+        AiAppAssistantEngine aiEngine = new AiAppAssistantEngine(
+            mCtx, mDb, mProjects, mCache, new File(mTempRoot, "ai_keys_58"),
+            (method, url, headers, body) -> new AiAppAssistantEngine.HttpResponse(200, "{}", java.util.Collections.emptyMap()));
+        AiAgentOrchestrator orch = new AiAgentOrchestrator(
+            mCtx, mDb, mProjects, aiEngine,
+            (wd, cmd, to, cf, pr) -> new AiAgentOrchestrator.ShellResult(0, "", false),
+            (url, dest) -> new JSONObject());
+        String firstSid = "";
+        for (int i = 0; i < AiAgentOrchestrator.MAX_CACHED_SESSIONS + 5; i++) {
+            JSONObject sess = orch.resetSession("cache_owner", null, "");
+            if (i == 0) firstSid = sess.getString("session_id");
+        }
+        assertTrue("In-memory session cache must stay bounded at MAX_CACHED_SESSIONS",
+            orch.getInMemorySessionCount() <= AiAgentOrchestrator.MAX_CACHED_SESSIONS);
+        JSONObject rehydrated = orch.getOrCreateSessionState("cache_owner", firstSid, "");
+        assertEquals("Evicted session must rehydrate transparently from SQLite", firstSid, rehydrated.getString("session_id"));
+    }
+
+    private static String readAssetText(android.content.res.AssetManager am, String assetPath) throws IOException {
+        try (java.io.InputStream is = am.open(assetPath);
+             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 }

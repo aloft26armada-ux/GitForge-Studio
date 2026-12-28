@@ -191,7 +191,50 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        migrateSchema(db, oldVersion, newVersion);
+    }
+
+    /**
+     * Structured, idempotent schema migration pipeline supporting incremental column additions
+     * on existing tables as well as creating newly introduced tables/indexes.
+     */
+    public void migrateSchema(@NonNull SQLiteDatabase db, int oldVersion, int newVersion) {
         onCreate(db);
+        if (oldVersion < 4) {
+            addColumnIfMissing(db, "GITHUB_CONFIG", "default_commit_message",
+                "TEXT NOT NULL DEFAULT 'Update project files from GitForge Studio'");
+            addColumnIfMissing(db, "AGENT_SESSION", "max_steps_per_turn", "INTEGER NOT NULL DEFAULT 12");
+            addColumnIfMissing(db, "AGENT_SESSION", "max_tokens_per_turn", "INTEGER NOT NULL DEFAULT 60000");
+        }
+    }
+
+    public static boolean hasColumn(@NonNull SQLiteDatabase db, @NonNull String tableName, @NonNull String columnName) {
+        if (!tableName.matches("^[A-Za-z0-9_]+$")) return false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(" + tableName + ")", null)) {
+            if (c == null) return false;
+            int nameIdx = c.getColumnIndex("name");
+            if (nameIdx < 0) return false;
+            while (c.moveToNext()) {
+                if (columnName.equalsIgnoreCase(c.getString(nameIdx))) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            ApkBuilderUtils.logWarn("ApkBuilderDB", "PRAGMA table_info failed for " + tableName, t);
+        }
+        return false;
+    }
+
+    public static boolean addColumnIfMissing(@NonNull SQLiteDatabase db, @NonNull String tableName,
+                                             @NonNull String columnName, @NonNull String columnDef) {
+        if (!tableName.matches("^[A-Za-z0-9_]+$") || !columnName.matches("^[A-Za-z0-9_]+$")) {
+            return false;
+        }
+        if (hasColumn(db, tableName, columnName)) {
+            return false;
+        }
+        db.execSQL("ALTER TABLE " + tableName + " ADD COLUMN " + columnName + " " + columnDef);
+        return true;
     }
 
     public void upsertProject(@NonNull JSONObject project) {
@@ -236,9 +279,32 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
 
     public boolean deleteProject(@NonNull String projectId, @NonNull String ownerId) {
         SQLiteDatabase db = getWritableDatabase();
-        // Preserve user release signing keystores across project deletions/re-imports;
+        // Preserve user release signing keystores (SIGNING_CONFIG) across project deletions/re-imports;
         // keystores are only removed when explicitly deleted in Keystores and Signing.
-        boolean deleted = db.delete("PROJECT", "id=? AND owner_id=?", new String[]{projectId, ownerId}) > 0;
+        boolean deleted;
+        db.beginTransaction();
+        try {
+            String[] projOwnerArgs = new String[]{projectId, ownerId};
+            db.delete("BUILD_REQUIREMENT",
+                "build_job_id IN (SELECT id FROM BUILD_JOB WHERE project_id=? AND owner_id=?)",
+                projOwnerArgs);
+            db.delete("CACHE_USAGE",
+                "project_id=? AND build_job_id IN (SELECT id FROM BUILD_JOB WHERE project_id=? AND owner_id=?)",
+                new String[]{projectId, projectId, ownerId});
+            db.delete("BUILD_ARTIFACT", "project_id=? AND owner_id=?", projOwnerArgs);
+            db.delete("BUILD_JOB", "project_id=? AND owner_id=?", projOwnerArgs);
+            db.delete("AGENT_AUDIT_LOG",
+                "(project_id=? AND owner_id=?) OR session_id IN (SELECT session_id FROM AGENT_SESSION WHERE project_id=? AND owner_id=?)",
+                new String[]{projectId, ownerId, projectId, ownerId});
+            db.delete("AGENT_CHECKPOINT",
+                "(project_id=? AND owner_id=?) OR session_id IN (SELECT session_id FROM AGENT_SESSION WHERE project_id=? AND owner_id=?)",
+                new String[]{projectId, ownerId, projectId, ownerId});
+            db.delete("AGENT_SESSION", "project_id=? AND owner_id=?", projOwnerArgs);
+            deleted = db.delete("PROJECT", "id=? AND owner_id=?", projOwnerArgs) > 0;
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
         if (deleted) checkpointQuietly(db);
         return deleted;
     }
@@ -761,13 +827,14 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
     }
 
     /**
-     * Flushes SQLite WAL frames directly into the main database file so keystores and
-     * projects survive immediate process termination, Android Recents swipes, or multi-process access.
+     * Flushes SQLite WAL frames into the main database file without blocking concurrent writers
+     * so keystores and projects survive immediate process termination or Android Recents swipes.
      */
     private static void checkpointQuietly(@NonNull SQLiteDatabase db) {
-        try (Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+        try (Cursor c = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
             if (c != null) c.moveToFirst();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            ApkBuilderUtils.logWarn("ApkBuilderDB", "WAL passive checkpoint failed", t);
         }
     }
 
@@ -949,9 +1016,17 @@ public final class ApkBuilderDatabaseHelper extends SQLiteOpenHelper {
 
     public boolean deleteAgentSession(@NonNull String sessionId, @NonNull String ownerId) {
         SQLiteDatabase db = getWritableDatabase();
-        db.delete("AGENT_AUDIT_LOG", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId});
-        db.delete("AGENT_CHECKPOINT", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId});
-        boolean removed = db.delete("AGENT_SESSION", "session_id=? AND owner_id=?", new String[]{sessionId, ownerId}) > 0;
+        boolean removed;
+        db.beginTransaction();
+        try {
+            String[] args = new String[]{sessionId, ownerId};
+            db.delete("AGENT_AUDIT_LOG", "session_id=? AND owner_id=?", args);
+            db.delete("AGENT_CHECKPOINT", "session_id=? AND owner_id=?", args);
+            removed = db.delete("AGENT_SESSION", "session_id=? AND owner_id=?", args) > 0;
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
         if (removed) checkpointQuietly(db);
         return removed;
     }
