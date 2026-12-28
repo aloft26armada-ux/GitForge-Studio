@@ -11,6 +11,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -50,6 +51,7 @@ import static org.junit.Assert.fail;
  * TEST 10: Real APK Export & State Machine Gate (artifact verified + illegal pre-READY compile blocked)
  */
 @RunWith(RobolectricTestRunner.class)
+@Config(application = android.app.Application.class)
 public class HybridApkBuilderAcceptanceTest {
 
     private Context mCtx;
